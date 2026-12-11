@@ -282,11 +282,15 @@ check_surface_geometry()
                   "surface tensor depends on normal orientation");
 }
 
+// history_area > 0: one more converged step with this area at time 1.1 before the check, which
+// gives the history Gamma_old = 1 / history_area (< 1 for history_area > 1)
 void
-check_full_tangent(double const surface_area, double const time)
+check_full_tangent(double const surface_area, double const time, double const history_area = 0.0)
 {
   WiechertSurfactantData data  = make_data();
   Model                  model = make_initialized_model(data);
+  if(history_area > 0.0)
+    model.update(dealii::make_vectorized_array<double>(history_area), 1.1, time_step_size, 0);
 
   tensor increment{};
   for(std::size_t v = 0; v < scalar::size(); ++v)
@@ -364,6 +368,10 @@ main()
     check_surface_geometry();
     check_full_tangent(0.8, 1.1);
     check_full_tangent(0.4, 1.1);
+    // steps crossing Gamma = 1: from the insoluble monolayer (Gamma_old = 1) by expansion to
+    // Gamma_new < 1, and from Langmuir kinetics (Gamma_old = 0.25) by compression to Gamma_new > 1
+    check_full_tangent(1.2, 1.1);
+    check_full_tangent(0.8, 1.2, 4.0);
     check_vectorized_lanes();
 
     std::cout << "Surfactant checks: PASS" << std::endl;

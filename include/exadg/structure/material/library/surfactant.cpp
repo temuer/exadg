@@ -380,48 +380,33 @@ WiechertSurfactantModel<dim, Number>::surface_tension_displacement_derivative(
 {
   scalar Du_gamma = dealii::make_vectorized_array<Number>(0.0);
 
+  // d gamma / dS = d gamma / d Gamma_new * d Gamma_new / dS: the isotherm slope follows the regime
+  // of Gamma_new, d Gamma_new / dS the kinetics that update() selects by Gamma_old. Regime 3 means
+  // that the clamp to relative_concentration_max is active, where Gamma_new does not depend on S.
   for(std::size_t v{0}; v < scalar::size(); v++)
   {
-    if(regime[v] == 1)
-    {
-      Number const relative_concentration_old =
-        history_variables_old[face_id].relative_concentration[v];
+    if(regime[v] == 3)
+      continue;
 
-      assert_valid_concentration(relative_concentration_old,
-                                 data.relative_concentration_max,
-                                 "surfactant concentration history is invalid");
+    Assert(regime[v] == 1 or regime[v] == 2, dealii::ExcMessage("invalid surfactant regime"));
 
-      Number const surface_area_old = history_variables_old[face_id].surface_area[v];
-      AssertIsFinite(surface_area_old);
-      Assert(surface_area_old > 0.0, dealii::ExcMessage("surface area history is not initialized"));
+    Number const relative_concentration_old =
+      history_variables_old[face_id].relative_concentration[v];
+    assert_valid_concentration(relative_concentration_old,
+                               data.relative_concentration_max,
+                               "surfactant concentration history is invalid");
+    Number const surface_area_old = history_variables_old[face_id].surface_area[v];
+    assert_finite_positive(surface_area_old, "surface area history is not initialized");
 
-      Du_gamma[v] = static_cast<Number>(data.m_1) * relative_concentration_old * surface_area_old /
-                    (time_step_size * surface_area_new[v] * surface_area_new[v] *
-                     (1.0 / time_step_size + data.k_1 * data.c + data.k_2)) *
-                    surface_area_new_increment[v];
-    }
-    else if(regime[v] == 2)
-    {
-      Number const relative_concentration_old =
-        history_variables_old[face_id].relative_concentration[v];
+    // -d Gamma_new / dS: insoluble monolayer, divided by the Langmuir factor if Gamma_old < 1
+    Number minus_dGamma_dS =
+      relative_concentration_old * surface_area_old / (surface_area_new[v] * surface_area_new[v]);
+    if(relative_concentration_old < 1.0)
+      minus_dGamma_dS /= time_step_size * (1.0 / time_step_size + data.k_1 * data.c + data.k_2);
 
-      assert_valid_concentration(relative_concentration_old,
-                                 data.relative_concentration_max,
-                                 "surfactant concentration history is invalid");
-      Number const surface_area_old = history_variables_old[face_id].surface_area[v];
-      assert_finite_positive(surface_area_old, "surface area history is not initialized");
+    Number const slope = static_cast<Number>(regime[v] == 1 ? data.m_1 : data.m_2);
 
-      Du_gamma[v] = static_cast<Number>(data.m_2) * relative_concentration_old * surface_area_old /
-                    (surface_area_new[v] * surface_area_new[v]) * surface_area_new_increment[v];
-    }
-    else if(regime[v] == 3)
-    {
-      Du_gamma[v] = 0.0;
-    }
-    else
-    {
-      Assert(false, dealii::ExcMessage("invalid surfactant regime"));
-    }
+    Du_gamma[v] = slope * minus_dGamma_dS * surface_area_new_increment[v];
   }
 
   return Du_gamma;
