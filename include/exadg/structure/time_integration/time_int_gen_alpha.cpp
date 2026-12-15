@@ -166,6 +166,12 @@ TimeIntGenAlpha<dim, Number>::do_timestep_solve()
         throw;
       error_message = exc.what();
     }
+    catch(Newton::NewtonExceptionInvalidInitialGuess const & exc)
+    {
+      if(not param.reduce_time_step_on_solver_failure)
+        throw;
+      error_message = exc.what();
+    }
 
     AssertThrow(n_time_step_reductions < param.max_time_step_reductions,
                 dealii::ExcMessage("Could not solve the current time step even after reducing "

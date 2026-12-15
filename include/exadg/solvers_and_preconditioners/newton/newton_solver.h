@@ -22,6 +22,9 @@
 #ifndef INCLUDE_SOLVERS_AND_PRECONDITIONERS_NEWTON_SOLVER_H_
 #define INCLUDE_SOLVERS_AND_PRECONDITIONERS_NEWTON_SOLVER_H_
 
+// C/C++
+#include <cmath>
+
 // deal.II
 #include <deal.II/base/exceptions.h>
 
@@ -51,6 +54,17 @@ public:
   {
     return ("Newton solver failed to solve nonlinear problem to given tolerance. "
             "Maximum number of iterations exceeded!");
+  }
+};
+
+class NewtonExceptionInvalidInitialGuess : public std::exception
+{
+public:
+  const char *
+  what() const noexcept final
+  {
+    return ("Newton solver can not start from the given initial guess. "
+            "The norm of the initial residual is not finite!");
   }
 };
 
@@ -87,6 +101,14 @@ public:
 
     double norm_r   = residual.l2_norm();
     double norm_r_0 = norm_r;
+
+    // The residual is not finite if the initial guess is an inadmissible state, e.g., a deformation
+    // with inverted elements. Comparisons with NaN are false, so that the solver would consider
+    // such a state as converged.
+    if(not std::isfinite(norm_r))
+    {
+      throw NewtonExceptionInvalidInitialGuess();
+    }
 
     while(norm_r > this->solver_data.abs_tol and norm_r / norm_r_0 > solver_data.rel_tol and
           newton_iterations < solver_data.max_iter)
@@ -133,9 +155,12 @@ public:
 
         // increment counter
         n_iter_damp++;
-      } while(norm_r_damp >= (1.0 - tau * omega) * norm_r and n_iter_damp < max_iter_damp);
 
-      if(norm_r_damp >= (1.0 - tau * omega) * norm_r)
+        // The condition is formulated such that a residual that is not finite (NaN) is not
+        // accepted.
+      } while(not(norm_r_damp < (1.0 - tau * omega) * norm_r) and n_iter_damp < max_iter_damp);
+
+      if(not(norm_r_damp < (1.0 - tau * omega) * norm_r))
       {
         throw NewtonExceptionMaxIterationsLinesearch();
       }

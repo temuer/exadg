@@ -211,6 +211,11 @@ DriverQuasiStatic<dim, Number>::do_solve()
       {
         reduce_load_increment(exc.what());
       }
+      // The extrapolated solution is not an admissible deformation state.
+      catch(Newton::NewtonExceptionInvalidInitialGuess & exc)
+      {
+        reduce_load_increment(exc.what());
+      }
     }
 
     AssertThrow(success,
