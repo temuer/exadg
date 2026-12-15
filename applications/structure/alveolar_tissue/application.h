@@ -35,7 +35,10 @@
 
 // deal.II
 #include <deal.II/base/bounding_box.h>
+#include <deal.II/base/function.h>
+#include <deal.II/base/tensor_function.h>
 #include <deal.II/grid/grid_tools.h>
+#include <deal.II/numerics/vector_tools.h>
 
 // ExaDG
 #include <exadg/grid/grid_utilities.h>
@@ -45,13 +48,21 @@
 #include <exadg/utilities/create_directories.h>
 
 /*
- * Quasi-static stretching of a sample of alveolar tissue (external tetrahedral mesh, e.g.,
- * segmented from images) with a hyperelastic Ogden material and without surface tension.
+ * Stretching of a sample of alveolar tissue (external tetrahedral mesh, e.g., segmented from
+ * images) with a hyperelastic Ogden material.
  *
- * The mesh is a box cut out of the tissue with flat faces normal to the coordinate axes. The low
- * box faces are symmetry planes, the high box faces are displaced in normal direction according to
- * the prescribed macroscopic stretches, and the material slides tangentially on all box faces. The
- * surfaces of the alveoli are traction free. Units: mm, g, s, i.e., stresses in Pa.
+ * The mesh is a box cut out of the tissue with flat faces normal to the coordinate axes. The box is
+ * stretched by prescribed macroscopic stretches: the box faces remain flat, and the material slides
+ * tangentially on them. The air pressure in the alveoli is zero. Units: mm, g, s, i.e., stresses in
+ * Pa and surface tension in mN/m.
+ *
+ * - SurfaceTension = None: quasi-static stretching from the stress-free state to FinalStretches.
+ *
+ * - SurfaceTension = Constant or Wiechert (surfactant): time-dependent problem without inertia.
+ *   During the ramp, the box is stretched to FinalStretches (reached one time step before the end
+ *   of the ramp and held), while the surface tension increases from zero to its constant value or
+ *   its equilibrium value. Afterwards, the surfactant kinetics are active (Wiechert), and the
+ *   volume of the box oscillates (breathing), J(t) = J_0 (1 + a sin(2 pi (t - t_ramp) / T)).
  */
 
 namespace ExaDG
@@ -65,51 +76,67 @@ constexpr dealii::types::boundary_id BOUNDARY_ALVEOLUS  = 1;
 constexpr dealii::types::boundary_id BOUNDARY_BOX_LOW   = 2; // low x, y, z -> 2, 3, 4
 constexpr dealii::types::boundary_id BOUNDARY_BOX_HIGH  = 5; // high x, y, z -> 5, 6, 7
 constexpr dealii::types::material_id MATERIAL_ID_TISSUE = 1;
-
-// macroscopic stretch at the given load factor in [0, 1]
-inline double
-macroscopic_stretch(double const load_factor, double const final_stretch)
-{
-  return 1.0 + load_factor * (final_stretch - 1.0);
-}
 } // namespace
 
-// Displacement of a high box face in its normal direction. The load factor is passed as time.
+// Prescribed macroscopic deformation of the box. For quasi-static problems, the time is the load
+// factor in [0, 1].
 template<int dim>
-class BoxFaceDisplacement : public dealii::Function<dim>
+struct Loading
+{
+  std::vector<double> final_stretches;
+
+  bool   breathing           = false; // false: linear increase over [0, 1]
+  double stretch_ramp_time   = 1.0;   // end of the stretch ramp
+  double breathing_start     = 1.0;
+  double breathing_period    = 1.0;
+  double breathing_amplitude = 0.0; // relative amplitude of the volume
+
+  dealii::Tensor<2, dim>
+  deformation_gradient(double const time) const
+  {
+    double const ramp = std::min(time / stretch_ramp_time, 1.0);
+
+    double volume_ratio = 1.0;
+    if(breathing and time > breathing_start)
+      volume_ratio += breathing_amplitude * std::sin(2.0 * dealii::numbers::PI *
+                                                     (time - breathing_start) / breathing_period);
+
+    dealii::Tensor<2, dim> F;
+    for(unsigned int d = 0; d < dim; ++d)
+      F[d][d] = (1.0 + ramp * (final_stretches[d] - 1.0)) * std::pow(volume_ratio, 1.0 / dim);
+
+    return F;
+  }
+};
+
+// Macroscopic displacement gradient H(t) = F(t) - I.
+template<int dim>
+class MacroscopicDisplacementGradient : public dealii::TensorFunction<2, dim>
 {
 public:
-  BoxFaceDisplacement(unsigned int const direction,
-                      double const       final_stretch,
-                      double const       box_length)
-    : dealii::Function<dim>(dim, 0.0),
-      direction(direction),
-      final_stretch(final_stretch),
-      box_length(box_length)
+  MacroscopicDisplacementGradient(Loading<dim> const & loading)
+    : dealii::TensorFunction<2, dim>(0.0), loading(loading)
   {
   }
 
-  double
-  value(dealii::Point<dim> const & p, unsigned int const c) const final
+  dealii::Tensor<2, dim>
+  value(dealii::Point<dim> const & p) const final
   {
     (void)p;
 
-    if(c != direction)
-      return 0.0;
-
-    return (macroscopic_stretch(this->get_time(), final_stretch) - 1.0) * box_length;
+    return loading.deformation_gradient(this->get_time()) -
+           dealii::Tensor<2, dim>(dealii::unit_symmetric_tensor<dim>());
   }
 
 private:
-  unsigned int const direction;
-  double const       final_stretch;
-  double const       box_length;
+  Loading<dim> const loading;
 };
 
 /*
  * Computes the macroscopic first Piola-Kirchhoff stress, i.e., the average over the box with the
- * reference volume V_0 including the air, P_macro = 1/V_0 int_{solid} P dV. The columns of the
- * output file are the same as those of the application alveolar_hex.
+ * reference volume V_0 including the air and the surface tension,
+ * P_macro = 1/V_0 (int_{solid} P dV + int_{Gamma} P_gamma dA). The columns of the output file are
+ * the same as those of the application alveolar_hex.
  */
 template<int dim, typename Number>
 class PostProcessorTissue : public PostProcessor<dim, Number>
@@ -123,15 +150,19 @@ public:
                       MPI_Comm const &               mpi_comm,
                       bool const                     write_file,
                       std::string const &            filename,
+                      dealii::Point<dim> const &     box_low,
                       double const                   box_volume,
-                      std::vector<double> const &    final_stretches)
+                      Loading<dim> const &           loading)
     : Base(pp_data, mpi_comm),
       mpi_comm(mpi_comm),
       pcout(std::cout, dealii::Utilities::MPI::this_mpi_process(mpi_comm) == 0),
       write_file(write_file and dealii::Utilities::MPI::this_mpi_process(mpi_comm) == 0),
       filename(filename),
+      output_interval(pp_data.output_data.time_control_data.trigger_interval),
+      box_low(box_low),
       box_volume(box_volume),
-      final_stretches(final_stretches),
+      loading(loading),
+      next_output(0.0),
       pde_operator(nullptr)
   {
   }
@@ -149,39 +180,51 @@ public:
     {
       std::ofstream file(filename, std::ios::trunc);
       file << "# Macroscopic quantities, reference volume of the box V_0 = " << box_volume
-           << " (units: mm, g, s; stress in Pa)." << std::endl
-           << "# Columns: load factor, alveolar pressure (zero), macroscopic deformation gradient "
-           << "F_ij (row-major), macroscopic first Piola-Kirchhoff stress P_ij (row-major), "
-           << "reference and current solid volume, current air volume, current porosity, reference "
-           << "and current alveolar surface area, mean surface tension (zero)." << std::endl;
+           << " (units: mm, g, s; stress in Pa, surface tension in mN/m)." << std::endl
+           << "# Columns: time (load factor if quasi-static), alveolar pressure (zero), "
+           << "macroscopic deformation gradient F_ij (row-major), macroscopic first "
+           << "Piola-Kirchhoff stress P_ij (row-major), reference and current solid volume, "
+           << "current air volume, current porosity, reference and current alveolar surface "
+           << "area, mean surface tension." << std::endl;
     }
   }
 
   void
   do_postprocessing(VectorType const &     solution,
-                    double const           load_factor,
-                    types::time_step const step_number) final
+                    double const           time,
+                    types::time_step const time_step_number) final
   {
     AssertThrow(pde_operator != nullptr, dealii::ExcMessage("Call setup() first."));
 
-    Base::do_postprocessing(solution, load_factor, step_number);
+    // For quasi-static problems, the postprocessor is called without time step number, i.e., the
+    // output interval has to be considered here.
+    if(Utilities::is_unsteady_timestep(time_step_number) or time > next_output - 1.e-10)
+    {
+      while(next_output < time + 1.e-10)
+        next_output += output_interval;
+
+      write_output(solution, time, time_step_number);
+    }
 
     HomogenizationIntegrals<dim> const integrals =
-      pde_operator->compute_homogenization_integrals(solution, load_factor, {BOUNDARY_ALVEOLUS});
+      pde_operator->compute_homogenization_integrals(solution, time, {BOUNDARY_ALVEOLUS});
 
-    dealii::Tensor<2, dim> const P = integrals.first_piola_kirchhoff_stress / box_volume;
-
-    dealii::Tensor<2, dim> F;
-    for(unsigned int d = 0; d < dim; ++d)
-      F[d][d] = macroscopic_stretch(load_factor, final_stretches[d]);
+    dealii::Tensor<2, dim> const P =
+      (integrals.first_piola_kirchhoff_stress + integrals.surface_tension_stress) / box_volume;
+    dealii::Tensor<2, dim> const F = loading.deformation_gradient(time);
 
     double const volume_current     = dealii::determinant(F) * box_volume;
     double const air_volume_current = volume_current - integrals.volume_current;
+    double const surface_tension =
+      integrals.surfactant_area_current > 0.0 ?
+        integrals.surface_tension_area / integrals.surfactant_area_current :
+        0.0;
 
     pcout << std::endl
-          << "Macroscopic quantities (load factor = " << std::scientific << std::setprecision(4)
-          << load_factor << "):" << std::endl
+          << "Macroscopic quantities (time or load factor = " << std::scientific
+          << std::setprecision(4) << time << "):" << std::endl
           << "  Volume ratio J:                            " << dealii::determinant(F) << std::endl
+          << "  Mean surface tension (mN/m):               " << surface_tension << std::endl
           << "  First Piola-Kirchhoff stress P (diagonal): ";
     for(unsigned int d = 0; d < dim; ++d)
       pcout << " " << std::setprecision(6) << P[d][d];
@@ -190,7 +233,7 @@ public:
     if(write_file)
     {
       std::ofstream file(filename, std::ios::app);
-      file << std::scientific << std::setprecision(10) << load_factor << " " << 0.0;
+      file << std::scientific << std::setprecision(10) << time << " " << 0.0;
       for(unsigned int i = 0; i < dim; ++i)
         for(unsigned int j = 0; j < dim; ++j)
           file << " " << F[i][j];
@@ -199,18 +242,54 @@ public:
           file << " " << P[i][j];
       file << " " << integrals.volume_reference << " " << integrals.volume_current << " "
            << air_volume_current << " " << air_volume_current / volume_current << " "
-           << integrals.area_reference << " " << integrals.area_current << " " << 0.0 << std::endl;
+           << integrals.area_reference << " " << integrals.area_current << " " << surface_tension
+           << std::endl;
     }
   }
 
 private:
+  // The solution is the fluctuation w of the displacement u = H (X - X_low) + w, where X_low is the
+  // low corner of the box.
+  void
+  write_output(VectorType const &     solution,
+               double const           time,
+               types::time_step const time_step_number)
+  {
+    VectorType displacement;
+    pde_operator->compute_total_displacement(displacement, solution, time); // H X + w
+
+    dealii::Tensor<2, dim> const H = loading.deformation_gradient(time) -
+                                     dealii::Tensor<2, dim>(dealii::unit_symmetric_tensor<dim>());
+    dealii::Tensor<1, dim> const translation = -(H * box_low);
+
+    std::vector<Number> values(dim);
+    for(unsigned int d = 0; d < dim; ++d)
+      values[d] = translation[d];
+
+    VectorType offset;
+    pde_operator->initialize_dof_vector(offset);
+    dealii::VectorTools::interpolate(pde_operator->get_mapping(),
+                                     pde_operator->get_dof_handler(),
+                                     dealii::Functions::ConstantFunction<dim, Number>(values),
+                                     offset);
+    displacement.zero_out_ghost_values();
+    displacement += offset;
+    displacement.update_ghost_values();
+
+    Base::do_postprocessing(displacement, time, time_step_number);
+  }
+
   MPI_Comm const             mpi_comm;
   dealii::ConditionalOStream pcout;
 
-  bool const                write_file;
-  std::string const         filename;
-  double const              box_volume;
-  std::vector<double> const final_stretches;
+  bool const               write_file;
+  std::string const        filename;
+  double const             output_interval;
+  dealii::Point<dim> const box_low;
+  double const             box_volume;
+  Loading<dim> const       loading;
+
+  double next_output;
 
   Operator<dim, Number> const * pde_operator;
 };
@@ -238,13 +317,41 @@ public:
                         "1e-3 for a mesh in micrometres.");
       prm.add_parameter("FinalStretches",
                         final_stretches,
-                        "Macroscopic stretches of the box in x, y, z at load factor 1. The "
-                        "stretches increase linearly with the load factor.");
+                        "Macroscopic stretches of the box in x, y, z at the end of the loading "
+                        "(SurfaceTension = None) or of the ramp, i.e., the operating point about "
+                        "which the volume oscillates (otherwise).");
       prm.add_parameter("LoadIncrement",
                         load_increment,
-                        "Load factor increment per load step, in (0, 1]. It is halved if a load "
-                        "step can not be solved.");
-      prm.add_parameter("OutputInterval", output_interval, "Load factor interval of vtu output.");
+                        "SurfaceTension = None: load factor increment per load step, in (0, 1]. "
+                        "It is halved if a load step can not be solved.");
+      prm.add_parameter("SurfaceTension",
+                        surface_tension,
+                        "Surface tension on the alveolar surfaces: None, Constant "
+                        "(SurfaceTensionValue), or Wiechert (adsorption-limited surfactant).");
+      prm.add_parameter("SurfaceTensionValue",
+                        surface_tension_value,
+                        "SurfaceTension = Constant: surface tension in mN/m.");
+      prm.add_parameter("RampTimeSteps",
+                        ramp_time_steps,
+                        "With surface tension: number of time steps of the ramp, in which the "
+                        "stretches and the surface tension increase.");
+      prm.add_parameter("BreathingAmplitude",
+                        breathing_amplitude,
+                        "With surface tension: amplitude of the box volume relative to the volume "
+                        "at the operating point.");
+      prm.add_parameter("BreathingPeriod", breathing_period, "With surface tension: period (s).");
+      prm.add_parameter("BreathingCycles",
+                        breathing_cycles,
+                        "With surface tension: number of cycles after the ramp (0: ramp only).");
+      prm.add_parameter("TimeStepsPerCycle",
+                        time_steps_per_cycle,
+                        "With surface tension: time steps per cycle. This also defines the time "
+                        "step size during the ramp. A time step is halved if it can not be "
+                        "solved.");
+      prm.add_parameter("OutputInterval",
+                        output_interval,
+                        "Interval of the vtu output: load factor (SurfaceTension = None) or time "
+                        "in s (otherwise).");
       prm.add_parameter("LinearSolverRelativeTolerance",
                         linear_solver_relative_tolerance,
                         "Relative tolerance of the linear solver in each Newton iteration.");
@@ -260,12 +367,27 @@ public:
   }
 
 private:
+  enum class SurfaceTensionType
+  {
+    None,
+    Constant,
+    Wiechert
+  };
+
   double mesh_scale = 1.0;
 
   std::vector<double> final_stretches;
 
   double load_increment  = 0.025;
   double output_interval = 0.25;
+
+  SurfaceTensionType surface_tension       = SurfaceTensionType::None;
+  double             surface_tension_value = 22.0;
+  unsigned int       ramp_time_steps       = 40;
+  double             breathing_amplitude   = 0.15;
+  double             breathing_period      = 4.0;
+  unsigned int       breathing_cycles      = 2;
+  unsigned int       time_steps_per_cycle  = 32;
 
   double       linear_solver_relative_tolerance              = 1.e-3;
   unsigned int linear_solver_max_iterations                  = 2000;
@@ -275,17 +397,55 @@ private:
   dealii::Point<dim> box_low;
   dealii::Point<dim> box_high;
 
+  double
+  get_time_step_size() const
+  {
+    return breathing_period / time_steps_per_cycle;
+  }
+
+  double
+  get_ramp_time() const
+  {
+    return ramp_time_steps * get_time_step_size();
+  }
+
+  Loading<dim>
+  get_loading() const
+  {
+    Loading<dim> loading;
+    loading.final_stretches = final_stretches;
+
+    if(surface_tension != SurfaceTensionType::None)
+    {
+      loading.breathing           = true;
+      loading.stretch_ramp_time   = get_ramp_time() - get_time_step_size();
+      loading.breathing_start     = get_ramp_time();
+      loading.breathing_period    = breathing_period;
+      loading.breathing_amplitude = breathing_amplitude;
+    }
+
+    return loading;
+  }
+
   void
   set_parameters() final
   {
     AssertThrow(final_stretches.size() == dim and
                   *std::min_element(final_stretches.begin(), final_stretches.end()) > 0.0,
                 dealii::ExcMessage("FinalStretches needs dim positive entries."));
+    AssertThrow(surface_tension == SurfaceTensionType::None or
+                  (ramp_time_steps >= 2 and time_steps_per_cycle >= 1 and breathing_period > 0.0 and
+                   std::abs(breathing_amplitude) < 1.0),
+                dealii::ExcMessage("Invalid parameters of the ramp or of the breathing cycles."));
+
+    bool const quasi_static = surface_tension == SurfaceTensionType::None;
 
     // MATHEMATICAL MODEL
-    this->param.problem_type         = ProblemType::QuasiStatic;
-    this->param.body_force           = false;
-    this->param.large_deformation    = true;
+    // The surfactant kinetics evolve in time, but the inertia of the tissue is neglected.
+    this->param.problem_type      = quasi_static ? ProblemType::QuasiStatic : ProblemType::Unsteady;
+    this->param.density           = 1.0e-12;
+    this->param.body_force        = false;
+    this->param.large_deformation = true;
     this->param.pull_back_body_force = false;
     this->param.pull_back_traction   = false;
     this->param.cache_level          = 1;
@@ -293,6 +453,15 @@ private:
     // TEMPORAL DISCRETIZATION
     this->param.load_increment              = load_increment;
     this->param.postprocess_every_load_step = true;
+
+    this->param.start_time      = 0.0;
+    this->param.end_time        = get_ramp_time() + breathing_cycles * breathing_period;
+    this->param.time_step_size  = get_time_step_size();
+    this->param.gen_alpha_type  = GenAlphaType::GenAlpha;
+    this->param.spectral_radius = 0.0; // = implicit Euler
+    this->param.reduce_time_step_on_solver_failure   = true;
+    this->param.max_time_step_reductions             = 10;
+    this->param.solver_info_data.interval_time_steps = 1;
 
     // SPATIAL DISCRETIZATION
     this->param.grid.file_name          = this->grid_parameters.file_name;
@@ -305,9 +474,13 @@ private:
 
     // SOLVER
     this->param.newton_solver_data = Newton::SolverData(100, 1.e-6, 1.e-6);
-    this->param.solver             = Solver::CG;
+    // The consistent tangent of the surface tension is not symmetric positive definite.
+    this->param.solver = quasi_static ? Solver::CG : Solver::FGMRES;
+    // The absolute tolerance has to be well below the one of the Newton solver. Otherwise, the
+    // linear solver stops without a sufficient reduction if the Newton residual is only slightly
+    // above its tolerance, and the line search of the Newton solver fails.
     this->param.solver_data =
-      SolverData(linear_solver_max_iterations, 1.e-6, linear_solver_relative_tolerance, 30);
+      SolverData(linear_solver_max_iterations, 1.e-12, linear_solver_relative_tolerance, 100);
 
     // PRECONDITIONER
     this->param.update_preconditioner                  = true;
@@ -321,7 +494,7 @@ private:
     amg_data.amg_operator_type             = AMGOperatorType::Elasticity;
     amg_data.ml_data.elliptic              = true;
     amg_data.ml_data.higher_order_elements = this->param.degree > 1;
-    amg_data.ml_data.n_cycles              = 2;
+    amg_data.ml_data.n_cycles              = quasi_static ? 2 : 1;
     amg_data.ml_data.w_cycle               = false;
     amg_data.ml_data.aggregation_threshold = 1.e-4;
     amg_data.ml_data.smoother_sweeps       = 2;
@@ -468,67 +641,85 @@ private:
   void
   set_boundary_descriptor() final
   {
-    using Function = std::shared_ptr<dealii::Function<dim>>;
-
     auto const zero = [&]() { return std::make_shared<dealii::Functions::ZeroFunction<dim>>(dim); };
 
-    // the surfaces of the alveoli are traction free
+    // The displacement is decomposed as u = H(t) X + w. The solution is w, so that every load or
+    // time step starts from a homogeneously stretched state of the previous solution.
+    this->boundary_descriptor->macroscopic_displacement_gradient =
+      std::make_shared<MacroscopicDisplacementGradient<dim>>(get_loading());
+
+    // no air pressure
     this->boundary_descriptor->neumann_bc.insert({BOUNDARY_ALVEOLUS, zero()});
 
-    auto const add_dirichlet = [&](dealii::types::boundary_id const id,
-                                   unsigned int const               direction,
-                                   Function const &                 displacement)
-    {
-      std::vector<bool> mask(dim, false);
-      mask[direction] = true;
-
-      this->boundary_descriptor->dirichlet_bc.insert({id, displacement});
-      this->boundary_descriptor->dirichlet_bc_initial_acceleration.insert({id, zero()});
-      this->boundary_descriptor->dirichlet_bc_component_mask.insert(
-        {id, dealii::ComponentMask(mask)});
-    };
-
-    // the normal displacement of the box faces is prescribed, with tangential sliding
+    // The normal component of w is zero on the box faces, with tangential sliding.
     for(unsigned int d = 0; d < dim; ++d)
     {
-      add_dirichlet(BOUNDARY_BOX_LOW + d, d, zero());
-      add_dirichlet(BOUNDARY_BOX_HIGH + d,
-                    d,
-                    std::make_shared<BoxFaceDisplacement<dim>>(d,
-                                                               final_stretches[d],
-                                                               box_high[d] - box_low[d]));
+      std::vector<bool> mask(dim, false);
+      mask[d] = true;
+
+      for(dealii::types::boundary_id const id : {BOUNDARY_BOX_LOW + d, BOUNDARY_BOX_HIGH + d})
+      {
+        this->boundary_descriptor->dirichlet_bc.insert({id, zero()});
+        this->boundary_descriptor->dirichlet_bc_initial_acceleration.insert({id, zero()});
+        this->boundary_descriptor->dirichlet_bc_component_mask.insert(
+          {id, dealii::ComponentMask(mask)});
+      }
     }
+  }
+
+  WiechertSurfactantData
+  get_surfactant_data() const
+  {
+    WiechertSurfactantData data;
+
+    if(surface_tension != SurfaceTensionType::None)
+      data.boundary_ids = {BOUNDARY_ALVEOLUS};
+    data.equilibrium_time   = get_ramp_time();
+    data.consistent_tangent = true;
+
+    if(surface_tension == SurfaceTensionType::Constant)
+    {
+      // no adsorption and flat isotherm, with a negligible slope m_2 of the second isotherm
+      data.gamma_ref                  = surface_tension_value;
+      data.gamma_eq                   = surface_tension_value;
+      data.m_1                        = 0.0;
+      data.m_2                        = 1.0e-9 * surface_tension_value;
+      data.relative_concentration_max = 2.0;
+      data.gamma_min                  = data.gamma_eq - data.m_2;
+      data.k_1                        = 0.0;
+      data.k_2                        = 0.0;
+      data.c                          = 0.0;
+    }
+    else
+    {
+      // Otis 1994 / Denny & Schroter 2000 isotherm, Wiechert et al. 2009. For SurfaceTension =
+      // None, these values only have to be valid, as there are no surfactant boundaries.
+      data.gamma_ref = 70.0;                           // mN/m (water)
+      data.gamma_eq  = 22.0;                           // mN/m
+      data.gamma_min = 2.0;                            // mN/m
+      data.m_1       = data.gamma_ref - data.gamma_eq; // mN/m
+      data.m_2       = 81.3;                           // mN/m
+      data.relative_concentration_max = 1.0 + (data.gamma_eq - data.gamma_min) / data.m_2;
+      data.k_1                        = 1.6e5;  // mm^3 / mg / s
+      data.k_2                        = 0.016;  // 1 / s
+      data.c                          = 7.3e-6; // mg / mm^3
+    }
+
+    return data;
   }
 
   void
   set_material_descriptor() final
   {
     // Singh et al. (2024), alveolar wall, Ogden N = 2, optimized for 30% TLC (Table 2), in Pa.
-    auto ogden =
-      std::make_shared<OgdenAlveolarTissueData<dim>>(MaterialType::OgdenAlveolarTissue);
-    ogden->mu1          = 6.24;
-    ogden->mu2          = 935.0;
-    ogden->alpha1       = 16.714;
-    ogden->alpha2       = 4.456;
-    ogden->kappa        = 2.1e4; // ~10x shear modulus, nu ~ 0.45
-    ogden->type_two_dim = Type2D::Undefined;
-
-    // No surface tension, i.e., no surfactant boundaries. The material nevertheless requires
-    // consistent parameters of the surfactant model (Wiechert et al. 2009).
-    WiechertSurfactantData surfactant;
-    surfactant.boundary_ids.clear();
-    surfactant.equilibrium_time           = 1.0;
-    surfactant.gamma_ref                  = 70.0;
-    surfactant.gamma_eq                   = 22.0;
-    surfactant.gamma_min                  = 2.0;
-    surfactant.m_1                        = surfactant.gamma_ref - surfactant.gamma_eq;
-    surfactant.m_2                        = 81.3;
-    surfactant.relative_concentration_max = 1.0 + (surfactant.gamma_eq - surfactant.gamma_min) /
-                                                    surfactant.m_2;
-    surfactant.k_1         = 1.6e5;
-    surfactant.k_2         = 0.016;
-    surfactant.c           = 7.3e-6;
-    ogden->surfactant_data = surfactant;
+    auto ogden = std::make_shared<OgdenAlveolarTissueData<dim>>(MaterialType::OgdenAlveolarTissue);
+    ogden->mu1             = 6.24;
+    ogden->mu2             = 935.0;
+    ogden->alpha1          = 16.714;
+    ogden->alpha2          = 4.456;
+    ogden->kappa           = 2.1e4; // ~10x shear modulus, nu ~ 0.45
+    ogden->type_two_dim    = Type2D::Undefined;
+    ogden->surfactant_data = get_surfactant_data();
 
     this->material_descriptor->insert({MATERIAL_ID_TISSUE, ogden});
   }
@@ -568,8 +759,9 @@ private:
       this->output_parameters.write,
       this->output_parameters.directory + this->output_parameters.filename +
         "_macroscopic_quantities.txt",
+      box_low,
       box_volume,
-      final_stretches);
+      get_loading());
   }
 };
 } // namespace Structure

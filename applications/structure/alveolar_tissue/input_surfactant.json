@@ -1,0 +1,39 @@
+{
+  "General": {
+    "Precision": "double",
+    "Dim": "3",
+    "IsTest": "false"
+  },
+  "SpatialResolution": {
+    "DegreeMin": "1",
+    "DegreeMax": "1",
+    "RefineSpaceMin": "0",
+    "RefineSpaceMax": "0"
+  },
+  "TemporalResolution": {
+    "RefineTimeMin": "0",
+    "RefineTimeMax": "0"
+  },
+  "Application": {
+    "MeshScale": "1e-3",
+    "SurfaceTension": "Wiechert",
+    "FinalStretches": "1.1856311014966876, 1.1856311014966876, 1.1856311014966876",
+    "RampTimeSteps": "40",
+    "BreathingAmplitude": "0.15",
+    "BreathingPeriod": "4.0",
+    "BreathingCycles": "2",
+    "TimeStepsPerCycle": "32",
+    "OutputInterval": "1.0",
+    "LinearSolverRelativeTolerance": "1e-3",
+    "LinearSolverMaxIterations": "2000",
+    "UpdatePreconditionerEveryNewtonIterations": "100"
+  },
+  "Grid": {
+    "FileName": "./L30_smooth_tet.msh"
+  },
+  "Output": {
+    "OutputDirectory": "output/surfactant_p1/",
+    "OutputName": "surfactant_p1",
+    "WriteOutput": "true"
+  }
+}
