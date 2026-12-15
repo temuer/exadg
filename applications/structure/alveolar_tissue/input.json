@@ -15,21 +15,10 @@
     "RefineTimeMax": "0"
   },
   "Application": {
-    "ElementType": "Simplex",
     "MeshScale": "1e-3",
-    "BoundaryConditions": "Symmetry",
-    "MaterialType": "OgdenAlveolarTissue",
-    "SurfaceTension": "None",
-    "ProblemType": "QuasiStatic",
-    "MacroscopicDeformationPath": "Linear",
-    "DeformationPathTimes": "0.0, 1.0",
-    "DeformationPathGradients": "1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0; 1.4938015821857216, 0.0, 0.0, 0.0, 1.4938015821857216, 0.0, 0.0, 0.0, 1.4938015821857216",
+    "FinalStretches": "1.4938015821857216, 1.4938015821857216, 1.4938015821857216",
     "LoadIncrement": "0.025",
-    "PostprocessEveryLoadStep": "true",
     "OutputInterval": "0.25",
-    "CyclicBaseline": "0.0",
-    "CyclicAmplitude": "0.0",
-    "LinearSolver": "CG",
     "LinearSolverRelativeTolerance": "1e-3",
     "LinearSolverMaxIterations": "2000",
     "UpdatePreconditionerEveryNewtonIterations": "100"
