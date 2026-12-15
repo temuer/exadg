@@ -41,6 +41,32 @@ namespace Structure
 
 namespace
 {
+// The time integrator accumulates the time step by step, while the equilibrium time comes from the
+// input with finitely many digits. Both differ by far less than a time step, so compare them with a
+// tolerance of a small fraction of the time step. Without it, the history reset at the equilibrium
+// time can be skipped and the kinetics start one time step early.
+double
+equilibrium_time_tolerance(double const time_step_size)
+{
+  return 1.0e-6 * time_step_size;
+}
+
+bool
+before_equilibrium_time(double const time,
+                        double const time_step_size,
+                        double const equilibrium_time)
+{
+  return time < equilibrium_time - equilibrium_time_tolerance(time_step_size);
+}
+
+bool
+at_or_before_equilibrium_time(double const time,
+                              double const time_step_size,
+                              double const equilibrium_time)
+{
+  return time <= equilibrium_time + equilibrium_time_tolerance(time_step_size);
+}
+
 template<typename Number>
 void
 assert_finite(dealii::VectorizedArray<Number> const & value)
@@ -169,7 +195,7 @@ WiechertSurfactantModel<dim, Number>::surface_tension_1PK(tensor const &     dis
 
   //! UNTIL EQUIILIBRIUM TIME IS ACHIEVED, GRADUALLY APPLY EQUILIBRIUM SURFACE TENSION
   auto const [gamma, regime] =
-    time < data.equilibrium_time ?
+    before_equilibrium_time(time, time_step_size, data.equilibrium_time) ?
       std::pair<scalar, std::array<unsigned int, scalar::size()>>{
         dealii::make_vectorized_array<Number>(data.gamma_eq * time / data.equilibrium_time), {}} :
       surface_tension_and_current_regime(surface_area_new, time_step_size, face);
@@ -226,19 +252,20 @@ WiechertSurfactantModel<dim, Number>::surface_tension_1PK_displacement_derivativ
   //! UNTIL EQUIILIBRIUM TIME IS ACHIEVED, GRADUALLY APPLY EQUILIBRIUM SURFACE TENSION
   // The surface tension has to be the same as in surface_tension_1PK(). During the ramp, it does
   // not depend on the surface area, i.e., Du_gamma = 0.
+  bool const ramp = before_equilibrium_time(time, time_step_size, data.equilibrium_time);
+
   auto const [gamma, regime] =
-    time < data.equilibrium_time ?
+    ramp ?
       std::pair<scalar, std::array<unsigned int, scalar::size()>>{
         dealii::make_vectorized_array<Number>(data.gamma_eq * time / data.equilibrium_time), {}} :
       surface_tension_and_current_regime(surface_area_new, time_step_size, face);
 
-  scalar const Du_gamma = time < data.equilibrium_time ?
-                            0.0 :
-                            surface_tension_displacement_derivative(surface_area_new,
-                                                                    surface_area_new_increment,
-                                                                    regime,
-                                                                    time_step_size,
-                                                                    face);
+  scalar const Du_gamma = ramp ? 0.0 :
+                                 surface_tension_displacement_derivative(surface_area_new,
+                                                                         surface_area_new_increment,
+                                                                         regime,
+                                                                         time_step_size,
+                                                                         face);
 
   tensor const F = dealii::Physics::Elasticity::Kinematics::F(displacement_gradient);
   scalar const J = dealii::determinant(F);
@@ -426,7 +453,7 @@ WiechertSurfactantModel<dim, Number>::update(scalar const &     surface_area_new
   //! UNTIL EQUILIBRIUM TIME IS ACHIEVED
   // Until time is queal to equilibrium time, history variables are not used. For later use, set
   // them to the equilibrium state.
-  if(time <= data.equilibrium_time)
+  if(at_or_before_equilibrium_time(time, time_step_size, data.equilibrium_time))
   {
     // Equilibrium state for the relative concentration
     history_variables_old[boundary_face_id].relative_concentration = 1.0;
