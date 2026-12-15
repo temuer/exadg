@@ -44,9 +44,14 @@ verify_boundary_conditions(BoundaryDescriptor const & boundary_descriptor, Grid<
       periodic_pair.cell[1]->face(periodic_pair.face_idx[1])->boundary_id());
   }
 
-  // Make sure that each boundary face has exactly one boundary type
+  // Make sure that each boundary face has exactly one boundary type. Each process checks the faces
+  // of its own cells: in a fully distributed triangulation, ghost cells have faces at the boundary
+  // of the local part of the mesh, which are no boundary faces of the global mesh.
   for(auto cell : *grid.triangulation)
   {
+    if(cell.is_active() ? not cell.is_locally_owned() : not cell.is_locally_owned_on_level())
+      continue;
+
     for(unsigned int const f : cell.face_indices())
     {
       if(cell.at_boundary(f))

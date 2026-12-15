@@ -1,0 +1,45 @@
+{
+  "General": {
+    "Precision": "double",
+    "Dim": "3",
+    "IsTest": "false"
+  },
+  "SpatialResolution": {
+    "DegreeMin": "1",
+    "DegreeMax": "1",
+    "RefineSpaceMin": "0",
+    "RefineSpaceMax": "0"
+  },
+  "TemporalResolution": {
+    "RefineTimeMin": "0",
+    "RefineTimeMax": "0"
+  },
+  "Application": {
+    "ElementType": "Simplex",
+    "MeshScale": "1e-3",
+    "BoundaryConditions": "Symmetry",
+    "MaterialType": "OgdenAlveolarTissue",
+    "SurfaceTension": "None",
+    "ProblemType": "QuasiStatic",
+    "MacroscopicDeformationPath": "Linear",
+    "DeformationPathTimes": "0.0, 1.0",
+    "DeformationPathGradients": "1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0; 1.4938015821857216, 0.0, 0.0, 0.0, 1.4938015821857216, 0.0, 0.0, 0.0, 1.4938015821857216",
+    "LoadIncrement": "0.025",
+    "PostprocessEveryLoadStep": "true",
+    "OutputInterval": "0.25",
+    "CyclicBaseline": "0.0",
+    "CyclicAmplitude": "0.0",
+    "LinearSolver": "CG",
+    "LinearSolverRelativeTolerance": "1e-3",
+    "LinearSolverMaxIterations": "2000",
+    "UpdatePreconditionerEveryNewtonIterations": "100"
+  },
+  "Grid": {
+    "FileName": "./L30_smooth_tet.msh"
+  },
+  "Output": {
+    "OutputDirectory": "output/tissue_p1/",
+    "OutputName": "tissue_p1",
+    "WriteOutput": "true"
+  }
+}

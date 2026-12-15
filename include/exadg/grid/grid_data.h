@@ -90,6 +90,7 @@ struct GridData
     : triangulation_type(TriangulationType::Distributed),
       element_type(ElementType::Hypercube),
       partitioning_type(PartitioningType::Metis),
+      n_processes_per_serial_triangulation(1),
       n_refine_global(0),
       file_name(),
       create_coarse_triangulations(false)
@@ -125,6 +126,13 @@ struct GridData
 
   // only relevant for TriangulationType::FullyDistributed
   PartitioningType partitioning_type;
+
+  // Only relevant for TriangulationType::FullyDistributed, which is built from a temporary serial
+  // triangulation of the whole mesh. One process per group of this many processes creates the
+  // serial triangulation and sends the other processes of the group their part of it. With 1, every
+  // process creates the serial triangulation, which needs a lot of memory for large external
+  // meshes. With 0, a single process creates it for all processes.
+  unsigned int n_processes_per_serial_triangulation;
 
   unsigned int n_refine_global;
 

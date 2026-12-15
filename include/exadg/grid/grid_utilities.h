@@ -236,7 +236,11 @@ create_triangulation(
       }
     };
 
-    unsigned int const group_size = 1;
+    unsigned int const n_processes = dealii::Utilities::MPI::n_mpi_processes(mpi_comm);
+    unsigned int const group_size =
+      data.n_processes_per_serial_triangulation == 0 ?
+        n_processes :
+        std::min(data.n_processes_per_serial_triangulation, n_processes);
 
     typename dealii::TriangulationDescription::Settings triangulation_description_setting =
       dealii::TriangulationDescription::default_setting;

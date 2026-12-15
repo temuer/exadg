@@ -22,6 +22,7 @@
 #ifndef STRUCTURE_ALVEOLAR_HEX
 #define STRUCTURE_ALVEOLAR_HEX
 
+#include <deal.II/base/bounding_box.h>
 #include <deal.II/base/function.h>
 #include <deal.II/base/parameter_handler.h>
 #include <deal.II/base/point.h>
@@ -46,9 +47,11 @@
 #include <exadg/structure/user_interface/parameters.h>
 #include <exadg/utilities/create_directories.h>
 #include <algorithm>
+#include <array>
 #include <fstream>
 #include <functional>
 #include <iomanip>
+#include <limits>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -60,14 +63,14 @@ namespace Structure
 {
 namespace
 {
-// edge length of the box [0, L]^3 (mm) that the mesh is cut out of
-constexpr double BOX_LENGTH = 1.0;
+// edge length (mm) of the solid cube [0, L]^dim (verification)
+constexpr double SOLID_CUBE_LENGTH = 1.0;
 
-// boundary ids: surfaces of the alveolar voids and the six faces of the box [0, L]^3
+// boundary ids: surfaces of the alveolar voids and the faces of the box that the mesh is cut out of
 constexpr dealii::types::boundary_id BOUNDARY_ALVEOLUS  = 1;
-constexpr dealii::types::boundary_id BOUNDARY_BOX_LOW   = 2; // x, y, z = 0 -> 2, 3, 4
-constexpr dealii::types::boundary_id BOUNDARY_BOX_HIGH  = 5; // x, y, z = L -> 5, 6, 7
-constexpr dealii::types::material_id MATERIAL_ID_TISSUE = 1; // GridIn: material id 1 from .msh
+constexpr dealii::types::boundary_id BOUNDARY_BOX_LOW   = 2; // low x, y, z -> 2, 3, 4
+constexpr dealii::types::boundary_id BOUNDARY_BOX_HIGH  = 5; // high x, y, z -> 5, 6, 7
+constexpr dealii::types::material_id MATERIAL_ID_TISSUE = 1;
 
 // Alveolar air pressure: linear ramp from 0 to the baseline over [0, equilibrium_time] while the
 // surfactant relaxes to its equilibrium surface tension, followed by a cyclic (breathing) pressure
@@ -328,14 +331,19 @@ private:
   MacroscopicDeformation<dim> const deformation;
 };
 
-// Symmetry boundary conditions: normal displacement (F_dd(t) - 1) L of the plane x_d = L.
+// Symmetry boundary conditions: normal displacement (F_dd(t) - 1) L_d of the high box face in
+// direction d, where L_d is the edge length of the box. The low box face is fixed.
 template<int dim>
 class MacroscopicNormalDisplacementDBC : public dealii::Function<dim>
 {
 public:
   MacroscopicNormalDisplacementDBC(MacroscopicDeformation<dim> const & deformation,
-                                   unsigned int const                  direction)
-    : dealii::Function<dim>(dim, 0.0), deformation(deformation), direction(direction)
+                                   unsigned int const                  direction,
+                                   double const                        box_length)
+    : dealii::Function<dim>(dim, 0.0),
+      deformation(deformation),
+      direction(direction),
+      box_length(box_length)
   {
   }
 
@@ -347,12 +355,13 @@ public:
     if(c != direction)
       return 0.0;
 
-    return (deformation.value(this->get_time())[direction][direction] - 1.0) * BOX_LENGTH;
+    return (deformation.value(this->get_time())[direction][direction] - 1.0) * box_length;
   }
 
 private:
   MacroscopicDeformation<dim> const deformation;
   unsigned int const                direction;
+  double const                      box_length;
 };
 
 /*
@@ -361,11 +370,11 @@ private:
  * - writes the total displacement u = H * X + w (instead of the periodic fluctuation w),
  *
  * - computes the macroscopic first Piola-Kirchhoff stress of the REV, i.e., the volume average
- *   over the box [0, L]^3 including the alveolar air and the surface tension,
+ *   over the box of the REV including the alveolar air and the surface tension,
  *
  *     P_macro = 1/V_0 (int_{solid} P dV + int_{Gamma} P_gamma dA) - p (V_air / V_0) I ,
  *
- *   with the reference volumes V_0 = L^3 and V_air = V_0 - V_solid. The air term -p I is the
+ *   with the reference volumes V_0 (box) and V_air = V_0 - V_solid. The air term -p I is the
  *   stress of the alveolar air consistent with the alveolar pressure, which is applied as a dead
  *   load t_0 = -p N in the reference configuration,
  *
@@ -410,7 +419,7 @@ public:
     if(write_file and dealii::Utilities::MPI::this_mpi_process(mpi_comm) == 0)
     {
       std::ofstream file(filename, std::ios::trunc);
-      file << "# Macroscopic quantities of the REV [0, L]^" << dim << ", L^" << dim << " = "
+      file << "# Macroscopic quantities of the REV, reference volume of the box V_0 = "
            << box_volume << " (units: mm, g, s; stress in Pa, surface tension in mN/m)."
            << std::endl
            << "# Columns: time, alveolar pressure p, macroscopic deformation gradient F_ij "
@@ -523,12 +532,10 @@ public:
   Application(std::string input_file, MPI_Comm const & comm)
     : ApplicationBase<dim, Number>(input_file, comm)
   {
-    // defaults: no macroscopic deformation, pin the vertex closest to the box centre
+    // default: no macroscopic deformation
     F_final_entries.assign(dim * dim, 0.0);
     for(unsigned int d = 0; d < dim; ++d)
       F_final_entries[d * dim + d] = 1.0;
-
-    pinned_point_coordinates.assign(dim, 0.5 * BOX_LENGTH);
   }
 
   void
@@ -542,8 +549,9 @@ public:
         "BoundaryConditions",
         boundary_conditions,
         "Periodic: u = (F - I) X + w with periodic fluctuation w and the macroscopic deformation "
-        "gradient F prescribed. Symmetry: symmetry planes x, y, z = 0 and normal displacement "
-        "(F_dd - 1) L on x, y, z = L, with tangential sliding (diagonal F only).");
+        "gradient F prescribed. Symmetry: symmetry planes on the low x, y, z faces of the box and "
+        "normal displacement (F_dd - 1) L_d on the high faces, with tangential sliding (diagonal F "
+        "only). The box is the bounding box of the mesh.");
       prm.add_parameter("MacroscopicDeformationGradient",
                         F_final_entries,
                         "Final macroscopic deformation gradient F (dim x dim entries, row-major), "
@@ -565,13 +573,23 @@ public:
       prm.add_parameter("PinnedPoint",
                         pinned_point_coordinates,
                         "Periodic: the mesh vertex closest to this point is fixed to remove the "
-                        "rigid body translations. It must not lie on the box faces.");
+                        "rigid body translations. It must not lie on the box faces. Empty: centre "
+                        "of the box.");
       prm.add_parameter("SolidCube",
                         solid_cube,
                         "Replace the alveolar mesh by a solid cube [0, L]^dim (verification).");
       prm.add_parameter("SolidCubeSubdivisions",
                         solid_cube_subdivisions,
                         "SolidCube: number of cells per edge.");
+      prm.add_parameter("ElementType",
+                        element_type,
+                        "Cells of the mesh: Hypercube (hexahedra) or Simplex (tetrahedra). Simplex "
+                        "meshes use a fully distributed triangulation and require "
+                        "BoundaryConditions = Symmetry.");
+      prm.add_parameter("MeshScale",
+                        mesh_scale,
+                        "Factor applied to the coordinates of the mesh file to obtain mm, e.g., "
+                        "1e-3 for a mesh in micrometres.");
       prm.add_parameter("MaterialType",
                         material_type,
                         "Wall material: StVenantKirchhoff, CompressibleNeoHookean, or "
@@ -624,6 +642,19 @@ public:
                         update_preconditioner_every_newton_iterations,
                         "Rebuild the (AMG) preconditioner every this many Newton iterations; large "
                         "values rebuild it once per time step.");
+      prm.add_parameter("LinearSolverRelativeTolerance",
+                        linear_solver_relative_tolerance,
+                        "Relative tolerance of the linear solver in each Newton iteration.");
+      prm.add_parameter("LinearSolverMaxIterations",
+                        linear_solver_max_iterations,
+                        "Maximum number of iterations of the linear solver in each Newton "
+                        "iteration. If exceeded, the load or time step is reduced.");
+      prm.add_parameter("LinearSolverMaxKrylovSize",
+                        linear_solver_max_krylov_size,
+                        "FGMRES: restart length (maximum size of the Krylov space).");
+      prm.add_parameter("AMGCycles",
+                        amg_cycles,
+                        "Number of ML AMG cycles per preconditioner application.");
       prm.add_parameter("OutputInterval", output_interval, "Time interval of the vtu output.");
       prm.add_parameter("CyclicPeriod", cyclic_period, "Cyclic breathing period (s).");
       prm.add_parameter("CyclicBaseline", cyclic_baseline, "Mean alveolar pressure (ramp target).");
@@ -673,6 +704,13 @@ private:
   bool         solid_cube              = false;
   unsigned int solid_cube_subdivisions = 4;
 
+  ElementType element_type = ElementType::Hypercube;
+  double      mesh_scale   = 1.0;
+
+  // box that the mesh is cut out of, i.e., the bounding box of the mesh, see create_grid()
+  dealii::Point<dim> box_low;
+  dealii::Point<dim> box_high;
+
   MaterialType material_type = MaterialType::StVenantKirchhoff;
   EigenSolver  eigen_solver  = EigenSolver::DealII;
 
@@ -688,6 +726,10 @@ private:
   unsigned int max_time_step_reductions                      = 10;
   double       output_interval                               = 0.1;
   unsigned int update_preconditioner_every_newton_iterations = 1;
+  double       linear_solver_relative_tolerance              = 1.e-6;
+  unsigned int linear_solver_max_iterations                  = 250;
+  unsigned int linear_solver_max_krylov_size                 = 30;
+  unsigned int amg_cycles                                    = 2;
   Solver       linear_solver                                 = Solver::CG;
 
   double       cyclic_period    = 4.0;   // cyclic breathing period (s)
@@ -784,12 +826,22 @@ private:
     this->param.postprocess_every_load_step = postprocess_every_load_step;
 
     // SPATIAL DISCRETIZATION
-    this->param.grid.file_name                    = this->grid_parameters.file_name;
-    this->param.grid.element_type                 = ElementType::Hypercube;
-    this->param.grid.triangulation_type           = TriangulationType::Distributed;
-    this->param.grid.create_coarse_triangulations = false;
-    this->param.mapping_degree                    = 1;
-    this->param.use_matrix_based_implementation   = false;
+    this->param.grid.file_name    = this->grid_parameters.file_name;
+    this->param.grid.element_type = element_type;
+    // p4est (Distributed) supports hypercube cells only. The fully distributed triangulation is
+    // built from a temporary serial one, on which create_grid() would collect the periodic faces.
+    this->param.grid.triangulation_type = element_type == ElementType::Simplex ?
+                                            TriangulationType::FullyDistributed :
+                                            TriangulationType::Distributed;
+    AssertThrow(element_type == ElementType::Hypercube or
+                  boundary_conditions == BoundaryConditionType::Symmetry,
+                dealii::ExcMessage(
+                  "ElementType = Simplex requires BoundaryConditions = Symmetry."));
+    // FullyDistributed: a single process reads the (large) mesh and distributes it
+    this->param.grid.n_processes_per_serial_triangulation = 0;
+    this->param.grid.create_coarse_triangulations         = false;
+    this->param.mapping_degree                            = 1;
+    this->param.use_matrix_based_implementation           = false;
 
     // SOLVER
     // With the surfactant treated as a dead load (consistent_tangent = false) the
@@ -797,7 +849,10 @@ private:
     // a Chebyshev multigrid smoother is appropriate and efficient.
     this->param.newton_solver_data             = Newton::SolverData(100, 1.e-6, 1.e-6);
     this->param.solver                         = linear_solver;
-    this->param.solver_data                    = SolverData(250, 1.e-6, 1.e-6, 30);
+    this->param.solver_data                    = SolverData(linear_solver_max_iterations,
+                                         1.e-6,
+                                         linear_solver_relative_tolerance,
+                                         linear_solver_max_krylov_size);
     this->param.solver_info_data.interval_time = 0.1;
 
     // PERCONDITIONER
@@ -830,7 +885,7 @@ private:
     this->param.multigrid_data.coarse_problem.amg_data.ml_data.elliptic = true;
     this->param.multigrid_data.coarse_problem.amg_data.ml_data.higher_order_elements =
       this->param.degree > 1;
-    this->param.multigrid_data.coarse_problem.amg_data.ml_data.n_cycles              = 2;
+    this->param.multigrid_data.coarse_problem.amg_data.ml_data.n_cycles              = amg_cycles;
     this->param.multigrid_data.coarse_problem.amg_data.ml_data.w_cycle               = false;
     this->param.multigrid_data.coarse_problem.amg_data.ml_data.aggregation_threshold = 1e-4;
     this->param.multigrid_data.coarse_problem.amg_data.ml_data.smoother_sweeps       = 2;
@@ -840,14 +895,18 @@ private:
 #endif
   }
 
+  /*
+   * The mesh is a box cut out of the alveolar tissue, e.g., a cube cut out of a periodic (BCC)
+   * lattice of alveoli, where the box planes are both periodicity planes and mirror symmetry planes
+   * of the lattice. With periodic or symmetry boundary conditions, alveoli clipped by the box are
+   * completed by their periodic or mirror images, so all void surfaces are surfaces of complete
+   * alveoli. The box faces have to be flat and normal to the coordinate axes, so that the box is
+   * the bounding box of the mesh. Boundary ids of the mesh file are overwritten.
+   */
   void
   set_boundary_ids(dealii::Triangulation<dim> & tria) const
   {
-    // The mesh is the cube [0, L]^3 cut out of a periodic (BCC) lattice of alveoli, where the box
-    // planes are both periodicity planes and mirror symmetry planes of the lattice. With periodic
-    // or symmetry boundary conditions, alveoli clipped by the box are completed by their periodic
-    // or mirror images, so all void surfaces are surfaces of complete alveoli.
-    double const tol = 1.e-8;
+    auto const [low, high] = dealii::GridTools::compute_bounding_box(tria).get_boundary_points();
 
     for(auto const & cell : tria.active_cell_iterators())
     {
@@ -859,15 +918,109 @@ private:
         dealii::types::boundary_id id = BOUNDARY_ALVEOLUS;
         for(unsigned int d = 0; d < dim; ++d)
         {
-          if(std::abs(face->center()[d] - 0.0) < tol)
+          double const tol = 1.e-6 * (high[d] - low[d]);
+          if(std::abs(face->center()[d] - low[d]) < tol)
             id = BOUNDARY_BOX_LOW + d;
-          else if(std::abs(face->center()[d] - BOX_LENGTH) < tol)
+          else if(std::abs(face->center()[d] - high[d]) < tol)
             id = BOUNDARY_BOX_HIGH + d;
         }
 
         face->set_all_boundary_ids(id);
       }
     }
+  }
+
+  // area of a face composed of triangles (length in 2D)
+  static double
+  face_area(typename dealii::Triangulation<dim>::face_iterator const & face)
+  {
+    if constexpr(dim == 2)
+    {
+      return (face->vertex(1) - face->vertex(0)).norm();
+    }
+    else
+    {
+      double area = 0.0;
+      for(unsigned int v = 0; v + 2 < face->n_vertices(); ++v)
+        area += 0.5 * dealii::cross_product_3d(face->vertex(v + 1) - face->vertex(v),
+                                               face->vertex(v + 2) - face->vertex(v))
+                        .norm();
+      return area;
+    }
+  }
+
+  // Determines the box from the mesh on all processes, checks that the mesh has boundary faces on
+  // all faces of the box, and prints the size of the box and of the boundaries.
+  void
+  initialize_box(dealii::Triangulation<dim> const & tria)
+  {
+    std::array<double, dim> low, high;
+    low.fill(std::numeric_limits<double>::max());
+    high.fill(std::numeric_limits<double>::lowest());
+
+    unsigned int constexpr n_ids = BOUNDARY_BOX_HIGH + dim;
+    std::vector<double> n_faces(n_ids, 0.0);
+    std::vector<double> area(n_ids, 0.0);
+
+    for(auto const & cell : tria.active_cell_iterators())
+    {
+      if(not cell->is_locally_owned())
+        continue;
+
+      for(unsigned int const v : cell->vertex_indices())
+      {
+        for(unsigned int d = 0; d < dim; ++d)
+        {
+          low[d]  = std::min(low[d], cell->vertex(v)[d]);
+          high[d] = std::max(high[d], cell->vertex(v)[d]);
+        }
+      }
+
+      for(auto const & face : cell->face_iterators())
+      {
+        if(face->at_boundary())
+        {
+          n_faces[face->boundary_id()] += 1.0;
+          area[face->boundary_id()] += face_area(face);
+        }
+      }
+    }
+
+    for(unsigned int d = 0; d < dim; ++d)
+    {
+      box_low[d]  = dealii::Utilities::MPI::min(low[d], this->mpi_comm);
+      box_high[d] = dealii::Utilities::MPI::max(high[d], this->mpi_comm);
+    }
+    dealii::Utilities::MPI::sum(n_faces, this->mpi_comm, n_faces);
+    dealii::Utilities::MPI::sum(area, this->mpi_comm, area);
+
+    if(not solid_cube)
+    {
+      this->pcout << std::endl
+                  << "Box of the mesh (mm):" << std::endl
+                  << "  Low corner:                                " << box_low << std::endl
+                  << "  High corner:                               " << box_high << std::endl
+                  << "  Boundary id: number of faces, area (1: alveolar, 2-4: low x, y, z faces of "
+                  << "the box, 5-7: high)" << std::endl;
+      for(unsigned int id = BOUNDARY_ALVEOLUS; id < n_ids; ++id)
+        this->pcout << "  " << id << ": " << static_cast<unsigned long long>(n_faces[id]) << ", "
+                    << area[id] << std::endl;
+    }
+
+    for(unsigned int d = 0; d < dim; ++d)
+      AssertThrow(n_faces[BOUNDARY_BOX_LOW + d] > 0.0 and n_faces[BOUNDARY_BOX_HIGH + d] > 0.0,
+                  dealii::ExcMessage(
+                    "The mesh has no boundary faces on one of the faces of its bounding box. The "
+                    "faces of the box have to be flat and normal to the coordinate axes."));
+  }
+
+  double
+  get_box_volume() const
+  {
+    double volume = 1.0;
+    for(unsigned int d = 0; d < dim; ++d)
+      volume *= box_high[d] - box_low[d];
+    return volume;
   }
 
   void
@@ -884,21 +1037,32 @@ private:
     {
       if(solid_cube)
       {
-        dealii::GridGenerator::subdivided_hyper_cube(tria,
-                                                     solid_cube_subdivisions,
-                                                     0.0,
-                                                     BOX_LENGTH);
-        for(auto const & cell : tria.active_cell_iterators())
-          cell->set_material_id(MATERIAL_ID_TISSUE);
+        if(element_type == ElementType::Simplex)
+          dealii::GridGenerator::subdivided_hyper_cube_with_simplices(tria,
+                                                                      solid_cube_subdivisions,
+                                                                      0.0,
+                                                                      SOLID_CUBE_LENGTH);
+        else
+          dealii::GridGenerator::subdivided_hyper_cube(tria,
+                                                       solid_cube_subdivisions,
+                                                       0.0,
+                                                       SOLID_CUBE_LENGTH);
       }
       else
       {
         GridUtilities::read_external_triangulation<dim>(tria, this->param.grid);
+
+        if(mesh_scale != 1.0)
+          dealii::GridTools::scale(mesh_scale, tria);
       }
+
+      // there is only one material
+      for(auto const & cell : tria.active_cell_iterators())
+        cell->set_material_id(MATERIAL_ID_TISSUE);
 
       set_boundary_ids(tria);
 
-      // The box faces x_d = 0 and x_d = L have to be meshed with matching (translated) faces.
+      // Opposite box faces have to be meshed with matching (translated) faces.
       // collect_periodic_faces() throws if a face has no periodic partner.
       if(boundary_conditions == BoundaryConditionType::Periodic)
       {
@@ -922,6 +1086,8 @@ private:
                                                             this->param.involves_h_multigrid(),
                                                             triangulation_creator,
                                                             {} /* no local refinements */);
+
+    initialize_box(*grid.triangulation);
 
     // mappings
     GridUtilities::create_mapping_with_multigrid(mapping,
@@ -966,11 +1132,12 @@ private:
         std::make_shared<MacroscopicDisplacementGradient<dim>>(deformation);
 
       // Periodicity removes the rigid body rotations of w, but not the translations.
-      AssertThrow(pinned_point_coordinates.size() == dim,
+      AssertThrow(pinned_point_coordinates.empty() or pinned_point_coordinates.size() == dim,
                   dealii::ExcMessage("PinnedPoint needs dim coordinates."));
       dealii::Point<dim> pinned_point;
       for(unsigned int d = 0; d < dim; ++d)
-        pinned_point[d] = pinned_point_coordinates[d];
+        pinned_point[d] = pinned_point_coordinates.empty() ? 0.5 * (box_low[d] + box_high[d]) :
+                                                             pinned_point_coordinates[d];
       this->boundary_descriptor->pinned_vertices.push_back(pinned_point);
     }
     else if(boundary_conditions == BoundaryConditionType::Symmetry)
@@ -986,12 +1153,13 @@ private:
         std::vector<bool> mask(dim, false);
         mask[d] = true;
 
-        // symmetry plane x_d = 0: the normal displacement u_d is fixed
+        // symmetry plane, low face of the box: the normal displacement u_d is fixed
         add_dirichlet(BOUNDARY_BOX_LOW + d, zero(), mask);
 
-        // plane x_d = L: normal displacement (F_dd - 1) L, free to slide tangentially
+        // high face of the box: normal displacement (F_dd - 1) L_d, free to slide tangentially
         add_dirichlet(BOUNDARY_BOX_HIGH + d,
-                      std::make_shared<MacroscopicNormalDisplacementDBC<dim>>(deformation, d),
+                      std::make_shared<MacroscopicNormalDisplacementDBC<dim>>(
+                        deformation, d, box_high[d] - box_low[d]),
                       mask);
       }
     }
@@ -1161,7 +1329,7 @@ private:
       write_file,
       this->output_parameters.directory + this->output_parameters.filename +
         "_macroscopic_quantities.txt",
-      std::pow(BOX_LENGTH, dim),
+      get_box_volume(),
       [this](double const time) { return get_pressure(time); },
       [deformation](double const time) { return deformation.value(time); });
   }
