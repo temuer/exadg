@@ -62,7 +62,8 @@
  *   During the ramp, the box is stretched to FinalStretches (reached one time step before the end
  *   of the ramp and held), while the surface tension increases from zero to its constant value or
  *   its equilibrium value. Afterwards, the surfactant kinetics are active (Wiechert), and the
- *   volume of the box oscillates (breathing), J(t) = J_0 (1 + a sin(2 pi (t - t_ramp) / T)).
+ *   volume of the box oscillates (breathing) between the volume J_0 at the end of the ramp and the
+ *   larger volume J_0 (1 + a), J(t) = J_0 (1 + a (1 - cos(2 pi (t - t_ramp) / T)) / 2).
  */
 
 namespace ExaDG
@@ -89,7 +90,7 @@ struct Loading
   double stretch_ramp_time   = 1.0;   // end of the stretch ramp
   double breathing_start     = 1.0;
   double breathing_period    = 1.0;
-  double breathing_amplitude = 0.0; // relative amplitude of the volume
+  double breathing_amplitude = 0.0; // maximum increase of the volume relative to the ramp
 
   dealii::Tensor<2, dim>
   deformation_gradient(double const time) const
@@ -98,8 +99,9 @@ struct Loading
 
     double volume_ratio = 1.0;
     if(breathing and time > breathing_start)
-      volume_ratio += breathing_amplitude * std::sin(2.0 * dealii::numbers::PI *
-                                                     (time - breathing_start) / breathing_period);
+      volume_ratio +=
+        0.5 * breathing_amplitude *
+        (1.0 - std::cos(2.0 * dealii::numbers::PI * (time - breathing_start) / breathing_period));
 
     dealii::Tensor<2, dim> F;
     for(unsigned int d = 0; d < dim; ++d)
@@ -318,8 +320,8 @@ public:
       prm.add_parameter("FinalStretches",
                         final_stretches,
                         "Macroscopic stretches of the box in x, y, z at the end of the loading "
-                        "(SurfaceTension = None) or of the ramp, i.e., the operating point about "
-                        "which the volume oscillates (otherwise).");
+                        "(SurfaceTension = None) or of the ramp, i.e., the smallest volume of "
+                        "the breathing cycles (otherwise).");
       prm.add_parameter("LoadIncrement",
                         load_increment,
                         "SurfaceTension = None: load factor increment per load step, in (0, 1]. "
@@ -342,8 +344,9 @@ public:
                         "stretches and the surface tension increase.");
       prm.add_parameter("BreathingAmplitude",
                         breathing_amplitude,
-                        "With surface tension: amplitude of the box volume relative to the volume "
-                        "at the operating point.");
+                        "With surface tension: maximum increase of the box volume during a cycle "
+                        "relative to the volume at the end of the ramp, which is the smallest "
+                        "volume of the cycle.");
       prm.add_parameter("BreathingPeriod", breathing_period, "With surface tension: period (s).");
       prm.add_parameter("BreathingCycles",
                         breathing_cycles,
@@ -441,7 +444,7 @@ private:
                 dealii::ExcMessage("FinalStretches needs dim positive entries."));
     AssertThrow(surface_tension == SurfaceTensionType::None or
                   (ramp_time_steps >= 2 and time_steps_per_cycle >= 1 and breathing_period > 0.0 and
-                   std::abs(breathing_amplitude) < 1.0),
+                   breathing_amplitude >= 0.0),
                 dealii::ExcMessage("Invalid parameters of the ramp or of the breathing cycles."));
     AssertThrow(surfactant_scaling > 0.0 and surfactant_scaling <= 1.0,
                 dealii::ExcMessage("SurfactantScaling has to be in (0, 1]."));

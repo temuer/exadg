@@ -33,8 +33,8 @@
     "FileName": "./L30_smooth_tet.msh"
   },
   "Output": {
-    "OutputDirectory": "output/surfactant_p1_scaling0.4/",
-    "OutputName": "surfactant_p1_scaling0.4",
+    "OutputDirectory": "output/surfactant_p1_scaling0.4_inflation/",
+    "OutputName": "surfactant_p1_scaling0.4_inflation",
     "WriteOutput": "true"
   }
 }
