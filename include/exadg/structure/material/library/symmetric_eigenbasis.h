@@ -160,7 +160,7 @@ symmetric_eigenbasis_closed_form(dealii::SymmetricTensor<2, dim, Number> const &
       return result;
     }
 
-    Number w[3];
+    Number w[3] = {};
     {
       Number const p     = std::sqrt(p_sq);
       Number const inv_p = Number(1.) / p;
