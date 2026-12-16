@@ -17,6 +17,7 @@
   "Application": {
     "MeshScale": "1e-3",
     "SurfaceTension": "Wiechert",
+    "SurfactantScaling": "0.4",
     "FinalStretches": "1.1856311014966876, 1.1856311014966876, 1.1856311014966876",
     "RampTimeSteps": "40",
     "BreathingAmplitude": "0.15",
@@ -32,8 +33,8 @@
     "FileName": "./L30_smooth_tet.msh"
   },
   "Output": {
-    "OutputDirectory": "output/surfactant_p1/",
-    "OutputName": "surfactant_p1",
+    "OutputDirectory": "output/surfactant_p1_scaling0.4/",
+    "OutputName": "surfactant_p1_scaling0.4",
     "WriteOutput": "true"
   }
 }

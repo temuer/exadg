@@ -331,6 +331,11 @@ public:
       prm.add_parameter("SurfaceTensionValue",
                         surface_tension_value,
                         "SurfaceTension = Constant: surface tension in mN/m.");
+      prm.add_parameter("SurfactantScaling",
+                        surfactant_scaling,
+                        "SurfaceTension = Wiechert: factor in (0, 1] for all surface tensions of "
+                        "the surfactant model (1: 70, 22, and 2 mN/m for water, equilibrium, and "
+                        "minimum). The kinetics are not scaled.");
       prm.add_parameter("RampTimeSteps",
                         ramp_time_steps,
                         "With surface tension: number of time steps of the ramp, in which the "
@@ -383,6 +388,7 @@ private:
 
   SurfaceTensionType surface_tension       = SurfaceTensionType::None;
   double             surface_tension_value = 22.0;
+  double             surfactant_scaling    = 1.0;
   unsigned int       ramp_time_steps       = 40;
   double             breathing_amplitude   = 0.15;
   double             breathing_period      = 4.0;
@@ -437,6 +443,8 @@ private:
                   (ramp_time_steps >= 2 and time_steps_per_cycle >= 1 and breathing_period > 0.0 and
                    std::abs(breathing_amplitude) < 1.0),
                 dealii::ExcMessage("Invalid parameters of the ramp or of the breathing cycles."));
+    AssertThrow(surfactant_scaling > 0.0 and surfactant_scaling <= 1.0,
+                dealii::ExcMessage("SurfactantScaling has to be in (0, 1]."));
 
     bool const quasi_static = surface_tension == SurfaceTensionType::None;
 
@@ -694,11 +702,11 @@ private:
     {
       // Otis 1994 / Denny & Schroter 2000 isotherm, Wiechert et al. 2009. For SurfaceTension =
       // None, these values only have to be valid, as there are no surfactant boundaries.
-      data.gamma_ref = 70.0;                           // mN/m (water)
-      data.gamma_eq  = 22.0;                           // mN/m
-      data.gamma_min = 2.0;                            // mN/m
+      data.gamma_ref = surfactant_scaling * 70.0;      // mN/m (water)
+      data.gamma_eq  = surfactant_scaling * 22.0;      // mN/m
+      data.gamma_min = surfactant_scaling * 2.0;       // mN/m
       data.m_1       = data.gamma_ref - data.gamma_eq; // mN/m
-      data.m_2       = 81.3;                           // mN/m
+      data.m_2       = surfactant_scaling * 81.3;      // mN/m
       data.relative_concentration_max = 1.0 + (data.gamma_eq - data.gamma_min) / data.m_2;
       data.k_1                        = 1.6e5;  // mm^3 / mg / s
       data.k_2                        = 0.016;  // 1 / s
