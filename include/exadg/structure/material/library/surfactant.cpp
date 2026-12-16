@@ -313,6 +313,64 @@ WiechertSurfactantModel<dim, Number>::surface_tension_1PK_displacement_derivativ
   return Du_P_gamma;
 }
 
+/*
+ * With the surface gradient G = Grad(d) F^{-1} (I - n x n) of an increment d, the second variation
+ * of the surface energy per current area is
+ *
+ *   gamma ((tr G)^2 - G : G^T + |n . G|^2) + (increment of gamma) tr(G).
+ *
+ * The first two terms can be negative (they vanish for flat surfaces up to boundary terms). Only
+ * the last two terms are considered here, i.e., the tension of the surface with respect to
+ * out-of-plane displacements, and the elasticity of the surfactant, where gamma increases with the
+ * surface area.
+ */
+template<int dim, typename Number>
+auto
+WiechertSurfactantModel<dim, Number>::surface_tension_1PK_displacement_derivative_positive_part(
+  tensor const &     displacement_gradient_increment,
+  tensor const &     displacement_gradient,
+  vector const &     material_normal_vector,
+  scalar const &     surface_area_new,
+  scalar const &     surface_area_new_increment,
+  double const       time,
+  double const       time_step_size,
+  unsigned int const face) const -> tensor
+{
+  // see surface_tension_1PK_displacement_derivative()
+  if(not data.consistent_tangent)
+    return tensor{};
+
+  bool const ramp = before_equilibrium_time(time, time_step_size, data.equilibrium_time);
+
+  auto const [gamma, regime] =
+    ramp ?
+      std::pair<scalar, std::array<unsigned int, scalar::size()>>{
+        dealii::make_vectorized_array<Number>(data.gamma_eq * time / data.equilibrium_time), {}} :
+      surface_tension_and_current_regime(surface_area_new, time_step_size, face);
+
+  scalar const Du_gamma = ramp ? 0.0 :
+                                 surface_tension_displacement_derivative(surface_area_new,
+                                                                         surface_area_new_increment,
+                                                                         regime,
+                                                                         time_step_size,
+                                                                         face);
+
+  tensor const F           = dealii::Physics::Elasticity::Kinematics::F(displacement_gradient);
+  tensor const F_inv       = dealii::invert(F);
+  tensor const F_inv_T     = dealii::transpose(F_inv);
+  vector const n_star      = dealii::determinant(F) * material_normal_vector * F_inv;
+  scalar const n_star_norm = n_star.norm();
+  vector const n           = n_star / n_star_norm;
+  tensor const n_projector =
+    get_identity_tensor<dim, Number>() - static_cast<tensor>(dealii::outer_product(n, n));
+
+  // n . G
+  vector const n_G = (n * displacement_gradient_increment * F_inv) * n_projector;
+
+  return n_star_norm * (Du_gamma * n_projector * F_inv_T +
+                        gamma * static_cast<tensor>(dealii::outer_product(n, n_G)) * F_inv_T);
+}
+
 template<int dim, typename Number>
 auto
 WiechertSurfactantModel<dim, Number>::surface_tension_and_current_regime(

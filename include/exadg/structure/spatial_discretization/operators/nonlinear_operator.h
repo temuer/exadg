@@ -240,6 +240,24 @@ public:
 
 private:
   /*
+   * Matrix of the linearized operator for preconditioners, including the surface tension on the
+   * boundary faces, which the base class does not consider for continuous elements. Only the
+   * positive semi-definite part of the surface tension is used, since the full tangent can have
+   * negative eigenvalues, which AMG preconditioners can not handle. Hence, this matrix differs from
+   * the operator applied by apply().
+   */
+  template<typename SparseMatrix>
+  void
+  internal_calculate_system_matrix_surface_tension(SparseMatrix & system_matrix) const;
+
+  template<typename SparseMatrix>
+  void
+  boundary_face_loop_calculate_system_matrix_surface_tension(
+    dealii::MatrixFree<dim, Number> const & matrix_free,
+    SparseMatrix &                          dst,
+    Range const &                           range) const;
+
+  /*
    * Non-linear operator.
    */
   void

@@ -67,6 +67,21 @@ public:
                                               double const       time_step_size,
                                               unsigned int const face) const = 0;
 
+  /**
+   * Positive semi-definite part of surface_tension_1PK_displacement_derivative() for
+   * preconditioners, see the implementation.
+   */
+  virtual tensor
+  surface_tension_1PK_displacement_derivative_positive_part(
+    tensor const &     displacement_gradient_increment,
+    tensor const &     displacement_gradient,
+    vector const &     material_normal_vector,
+    scalar const &     surface_area_new,
+    scalar const &     surface_area_new_increment,
+    double const       time,
+    double const       time_step_size,
+    unsigned int const face) const = 0;
+
   virtual void
   update(scalar const &     surface_area_new,
          double const       time,
@@ -129,6 +144,17 @@ public:
                                               double const       time,
                                               double const       time_step_size,
                                               unsigned int const face) const override;
+
+  tensor
+  surface_tension_1PK_displacement_derivative_positive_part(
+    tensor const &     displacement_gradient_increment,
+    tensor const &     displacement_gradient,
+    vector const &     material_normal_vector,
+    scalar const &     surface_area_new,
+    scalar const &     surface_area_new_increment,
+    double const       time,
+    double const       time_step_size,
+    unsigned int const face) const override;
 
   void
   update(scalar const &     surface_area_new,

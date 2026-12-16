@@ -1406,6 +1406,130 @@ NonLinearOperator<dim, Number>::cell_loop(dealii::MatrixFree<dim, Number> const 
   }
 }
 
+template<int dim, typename Number>
+template<typename SparseMatrix>
+void
+NonLinearOperator<dim, Number>::internal_calculate_system_matrix_surface_tension(
+  SparseMatrix & system_matrix) const
+{
+  auto const cell_operation =
+    [&](auto const & matrix_free, auto & dst, auto const & src, auto range) {
+      this->cell_loop_calculate_system_matrix(matrix_free, dst, src, range);
+    };
+
+  // no contributions of interior faces for continuous elements
+  auto const face_operation = [](auto const &, auto &, auto const &, auto) {};
+
+  auto const boundary_operation =
+    [&](auto const & matrix_free, auto & dst, auto const &, auto range) {
+      this->boundary_face_loop_calculate_system_matrix_surface_tension(matrix_free, dst, range);
+    };
+
+  this->matrix_free->template loop<SparseMatrix, SparseMatrix>(
+    cell_operation, face_operation, boundary_operation, system_matrix, system_matrix);
+
+  // communicate overlapping matrix parts
+  system_matrix.compress(dealii::VectorOperation::add);
+}
+
+template<int dim, typename Number>
+template<typename SparseMatrix>
+void
+NonLinearOperator<dim, Number>::boundary_face_loop_calculate_system_matrix_surface_tension(
+  dealii::MatrixFree<dim, Number> const & matrix_free,
+  SparseMatrix &                          dst,
+  Range const &                           range) const
+{
+  unsigned int constexpr n_lanes = dealii::VectorizedArray<Number>::size();
+
+  auto const & surfactant =
+    dynamic_cast<AlveolarSurfactantInterface<dim, Number> &>(*this->material_handler.get_material())
+      .get_surfactant_model();
+
+  IntegratorFace integrator_m(matrix_free,
+                              true,
+                              this->operator_data.dof_index,
+                              this->operator_data.quad_index);
+
+  unsigned int const dofs_per_cell = integrator_m.dofs_per_cell;
+
+  // The shape functions of continuous elements are not ordered lexicographically.
+  std::vector<unsigned int> const & lexicographic_numbering =
+    matrix_free.get_shape_info(this->operator_data.dof_index).lexicographic_numbering;
+
+  for(unsigned int face = range.first; face < range.second; ++face)
+  {
+    dealii::types::boundary_id const boundary_id = matrix_free.get_boundary_id(face);
+    if(not surfactant.is_surfactant_boundary(boundary_id))
+      continue;
+
+    this->reinit_boundary_face(integrator_m, face);
+    face_integrator_lin->reinit(face);
+    face_integrator_lin->read_dof_values(displacement_lin);
+    face_integrator_lin->evaluate(dealii::EvaluationFlags::values |
+                                  dealii::EvaluationFlags::gradients);
+
+    scalar const surface_area = calculate_surface_area(*face_integrator_lin);
+
+    std::array<dealii::FullMatrix<double>, n_lanes> matrices;
+    matrices.fill(dealii::FullMatrix<double>(dofs_per_cell, dofs_per_cell));
+
+    unsigned int const n_filled_lanes = matrix_free.n_active_entries_per_face_batch(face);
+
+    for(unsigned int j = 0; j < dofs_per_cell; ++j)
+    {
+      // j-th unit vector
+      for(unsigned int i = 0; i < dofs_per_cell; ++i)
+        integrator_m.begin_dof_values()[i] = dealii::make_vectorized_array<Number>(i == j);
+
+      integrator_m.evaluate(dealii::EvaluationFlags::values | dealii::EvaluationFlags::gradients);
+
+      scalar const surface_area_increment =
+        calculate_surface_area_increment(*face_integrator_lin, integrator_m);
+
+      for(unsigned int q = 0; q < integrator_m.n_q_points; ++q)
+      {
+        integrator_m.submit_gradient(
+          surfactant.surface_tension_1PK_displacement_derivative_positive_part(
+            integrator_m.get_gradient(q),
+            get_displacement_gradient(*face_integrator_lin, q),
+            face_integrator_lin->normal_vector(q),
+            surface_area,
+            surface_area_increment,
+            this->time,
+            this->time_step_size,
+            face),
+          q);
+      }
+
+      integrator_m.integrate(dealii::EvaluationFlags::gradients);
+
+      for(unsigned int i = 0; i < dofs_per_cell; ++i)
+        for(unsigned int v = 0; v < n_filled_lanes; ++v)
+          matrices[v](i, j) = integrator_m.begin_dof_values()[i][v];
+    }
+
+    for(unsigned int v = 0; v < n_filled_lanes; ++v)
+    {
+      unsigned int const cell_index = matrix_free.get_face_info(face).cells_interior[v];
+      auto const cell = matrix_free.get_cell_iterator(cell_index / n_lanes, cell_index % n_lanes);
+
+      std::vector<dealii::types::global_dof_index> dof_indices(dofs_per_cell);
+      std::vector<dealii::types::global_dof_index> dof_indices_lexicographic(dofs_per_cell);
+      if(matrix_free.get_mg_level() != dealii::numbers::invalid_unsigned_int)
+        cell->get_mg_dof_indices(dof_indices);
+      else
+        cell->get_dof_indices(dof_indices);
+      for(unsigned int i = 0; i < dofs_per_cell; ++i)
+        dof_indices_lexicographic[i] = dof_indices[lexicographic_numbering[i]];
+
+      this->constraint_double.distribute_local_to_global(matrices[v],
+                                                         dof_indices_lexicographic,
+                                                         dst);
+    }
+  }
+}
+
 #ifdef DEAL_II_WITH_TRILINOS
 template<int dim, typename Number>
 void
@@ -1421,6 +1545,11 @@ NonLinearOperator<dim, Number>::calculate_system_matrix(
 
     // communicate overlapping matrix parts
     system_matrix.compress(dealii::VectorOperation::add);
+  }
+  else if(dynamic_cast<AlveolarSurfactantInterface<dim, Number> *>(
+            this->material_handler.get_material().get()) != nullptr)
+  {
+    internal_calculate_system_matrix_surface_tension(system_matrix);
   }
   else
   {
@@ -1445,6 +1574,11 @@ NonLinearOperator<dim, Number>::calculate_system_matrix(
 
     // communicate overlapping matrix parts
     system_matrix.compress(dealii::VectorOperation::add);
+  }
+  else if(dynamic_cast<AlveolarSurfactantInterface<dim, Number> *>(
+            this->material_handler.get_material().get()) != nullptr)
+  {
+    internal_calculate_system_matrix_surface_tension(system_matrix);
   }
   else
   {
