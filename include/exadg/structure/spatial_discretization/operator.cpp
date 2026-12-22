@@ -1049,7 +1049,7 @@ Operator<dim, Number>::solve_nonlinear(VectorType &       sol,
                                        double const       time,
                                        double const       time_step_size,
                                        bool const         update_preconditioner,
-                                       bool const         update_materials) const
+                                       VectorType const * last_converged_solution) const
 {
   // update operators
   double const scaling_factor_mass =
@@ -1061,11 +1061,11 @@ Operator<dim, Number>::solve_nonlinear(VectorType &       sol,
   // Utilize last converged solution to update temporal variables in materials. Note that the
   // update_elasticity_operator() call above sets the new time, but not the macroscopic displacement
   // gradient, which has to correspond to the last converged solution here.
-  if(update_materials)
+  if(last_converged_solution != nullptr)
   {
     elasticity_operator_nonlinear.set_macroscopic_displacement_gradient(
       macroscopic_displacement_gradient_converged);
-    elasticity_operator_nonlinear.update_materials(sol);
+    elasticity_operator_nonlinear.update_materials(*last_converged_solution);
   }
 
   // macroscopic displacement gradient of the new time

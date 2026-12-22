@@ -280,9 +280,10 @@ public:
    * make sure that Dirichlet degrees of freedom are filled correctly with their inhomogeneous
    * boundary data before calling the nonlinear solver.
    *
-   * If update_materials is true, the history variables of the materials are updated using sol,
-   * which has to be the last converged solution in this case. Set update_materials to false when
-   * repeating a time step, for which the history variables have already been updated.
+   * If last_converged_solution is not a nullptr, the history variables of the materials are
+   * updated using this solution before solving. It may differ from sol, the initial guess, e.g.,
+   * if the initial guess is extrapolated. Pass a nullptr when repeating a time step, for which the
+   * history variables have already been updated.
    */
   std::tuple<unsigned int, unsigned int>
   solve_nonlinear(VectorType &       sol,
@@ -292,7 +293,7 @@ public:
                   double const       time,
                   double const       time_step_size,
                   bool const         update_preconditioner,
-                  bool const         update_materials) const final;
+                  VectorType const * last_converged_solution) const final;
 
   /*
    * This function calculates the right-hand side of the linear system of equations for linear

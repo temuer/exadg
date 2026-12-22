@@ -83,8 +83,14 @@ private:
   void
   output_solver_info_header(double const load_factor);
 
+  /*
+   * Solves for the new load factor, starting from the initial guess in solution. The history
+   * variables of the materials are updated using last_converged_solution.
+   */
   std::tuple<unsigned int, unsigned int>
-  solve_step(double const load_factor, bool const update_preconditioner);
+  solve_step(double const       load_factor,
+             bool const         update_preconditioner,
+             VectorType const & last_converged_solution);
 
   void
   postprocessing(double const load_factor) const;

@@ -255,7 +255,14 @@ TimeIntGenAlpha<dim, Number>::solve_timestep(bool const update_preconditioner,
 
   // initial guess
   if(use_extrapolation)
+  {
     displacement_np = displacement_n;
+
+    // Use the difference quotient instead of the velocity, which is inaccurate for problems without
+    // inertia in the first time steps and after sudden changes of the loading rate.
+    if(param.extrapolate_initial_guess and displacement_rate.size() > 0)
+      displacement_np.add(this->get_time_step_size(), displacement_rate);
+  }
   else
     displacement_np = displacement_last_iter;
 
@@ -268,7 +275,7 @@ TimeIntGenAlpha<dim, Number>::solve_timestep(bool const update_preconditioner,
                                                     this->get_mid_time(),
                                                     this->get_time_step_size(),
                                                     update_preconditioner,
-                                                    update_materials);
+                                                    update_materials ? &displacement_n : nullptr);
 
     iterations.first += 1;
     std::get<0>(iterations.second) += std::get<0>(iter);
@@ -390,6 +397,13 @@ TimeIntGenAlpha<dim, Number>::prepare_vectors_for_next_timestep()
   displacement_n.swap(displacement_np);
   velocity_n.swap(velocity_np);
   acceleration_n.swap(acceleration_np);
+
+  if(param.extrapolate_initial_guess)
+  {
+    displacement_rate = displacement_n;
+    displacement_rate.add(-1.0, displacement_np);
+    displacement_rate *= 1.0 / this->get_time_step_size();
+  }
 }
 
 template<int dim, typename Number>

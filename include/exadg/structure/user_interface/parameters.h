@@ -169,6 +169,10 @@ public:
   // spectral radius rho_infty for generalized alpha time integration scheme
   double spectral_radius;
 
+  // Initial guess of the Newton solver in an unsteady problem: extrapolate the displacements of the
+  // last two time steps (true) or use the displacement of the last time step (false).
+  bool extrapolate_initial_guess;
+
   // If the linear or nonlinear solver fails to converge, repeat the time step with half the time
   // step size instead of aborting the simulation. This is done at most max_time_step_reductions
   // times, i.e., the smallest possible time step size is time_step_size /

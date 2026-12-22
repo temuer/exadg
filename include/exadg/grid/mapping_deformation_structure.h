@@ -120,7 +120,7 @@ public:
                                       time,
                                       0.0 /* time step size is irrelevant for this problem */,
                                       update_preconditioner,
-                                      true /* update_materials */);
+                                      &displacement /* update materials */);
 
       iterations.first += 1;
       std::get<0>(iterations.second) += std::get<0>(iter);

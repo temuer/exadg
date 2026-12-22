@@ -192,7 +192,7 @@ DriverQuasiStatic<dim, Number>::do_solve()
         // extrapolate solution
         solution.add(load_increment / last_load_increment, displacement_increment);
 
-        iter    = solve_step(load_factor + load_increment, update_preconditioner);
+        iter    = solve_step(load_factor + load_increment, update_preconditioner, old_solution);
         success = true;
       }
       // linear solver failure
@@ -288,8 +288,9 @@ DriverQuasiStatic<dim, Number>::output_solver_info_header(double const load_fact
 
 template<int dim, typename Number>
 std::tuple<unsigned int, unsigned int>
-DriverQuasiStatic<dim, Number>::solve_step(double const load_factor,
-                                           bool const   update_preconditioner)
+DriverQuasiStatic<dim, Number>::solve_step(double const       load_factor,
+                                           bool const         update_preconditioner,
+                                           VectorType const & last_converged_solution)
 {
   dealii::Timer timer;
   timer.restart();
@@ -305,7 +306,7 @@ DriverQuasiStatic<dim, Number>::solve_step(double const load_factor,
                                                   load_factor /* = time */,
                                                   0.0 /* time step size */,
                                                   update_preconditioner,
-                                                  true /* update_materials */);
+                                                  &last_converged_solution);
 
   unsigned int const N_iter_nonlinear = std::get<0>(iter);
   unsigned int const N_iter_linear    = std::get<1>(iter);

@@ -163,6 +163,10 @@ private:
   VectorType velocity_n, velocity_np;
   VectorType acceleration_n, acceleration_np;
 
+  // change of the displacement over the last time step divided by its time step size, required for
+  // the initial guess if param.extrapolate_initial_guess == true
+  VectorType displacement_rate;
+
   // required for strongly-coupled partitioned FSI
   bool       use_extrapolation;
   bool       store_solution;
