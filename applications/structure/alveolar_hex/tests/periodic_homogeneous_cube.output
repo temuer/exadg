@@ -52,8 +52,8 @@ Newton:
 
 Linear solver:
   Solver:                                    CG
-  Maximum number of iterations:              250
-  Absolute solver tolerance:                 1.0000e-06
+  Maximum number of iterations:              500
+  Absolute solver tolerance:                 1.0000e-12
   Relative solver tolerance:                 1.0000e-06
   Maximum size of Krylov space:              30
   Preconditioner:                            AMG

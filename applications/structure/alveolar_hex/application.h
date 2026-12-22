@@ -575,12 +575,16 @@ public:
       prm.add_parameter("ElementType",
                         element_type,
                         "Cells of the mesh: Hypercube (hexahedra) or Simplex (tetrahedra). Simplex "
-                        "meshes use a fully distributed triangulation and require "
-                        "BoundaryConditions = Symmetry.");
+                        "meshes use a fully distributed triangulation.");
       prm.add_parameter("MaterialType",
                         material_type,
                         "Wall material: StVenantKirchhoff, CompressibleNeoHookean, or "
                         "OgdenAlveolarTissue (Singh et al. 2024).");
+      prm.add_parameter(
+        "BulkModulus",
+        ogden_bulk_modulus,
+        "OgdenAlveolarTissue: bulk modulus in Pa. With the shear modulus of 2135 Pa, "
+        "2.1e4 corresponds to a Poisson's ratio of 0.45 and 3.49e4 to 0.47.");
       prm.add_parameter("EigenSolver",
                         eigen_solver,
                         "OgdenAlveolarTissue: eigenbasis of C by DealII (dealii::eigenvectors(), "
@@ -620,6 +624,11 @@ public:
       prm.add_parameter("MaxTimeStepReductions",
                         max_time_step_reductions,
                         "Unsteady: maximum number of time step reductions per time step.");
+      prm.add_parameter(
+        "ExtrapolateInitialGuess",
+        extrapolate_initial_guess,
+        "Unsteady: extrapolate the displacements of the last two time steps for the "
+        "initial guess of the Newton solver.");
       prm.add_parameter("LinearSolver",
                         linear_solver,
                         "Linear solver of the Newton iterations: CG (symmetric positive definite "
@@ -692,6 +701,8 @@ private:
   MaterialType material_type = MaterialType::StVenantKirchhoff;
   EigenSolver  eigen_solver  = EigenSolver::DealII;
 
+  double ogden_bulk_modulus = 2.1e4; // Pa, ~10x shear modulus, nu ~ 0.45
+
   SurfaceTensionType surface_tension                    = SurfaceTensionType::None;
   double             surface_tension_value              = 70.0; // mN/m (water)
   bool               surface_tension_consistent_tangent = false;
@@ -702,6 +713,7 @@ private:
   double       time_step_size                                = -1.0;
   bool         reduce_time_step_on_solver_failure            = false;
   unsigned int max_time_step_reductions                      = 10;
+  bool         extrapolate_initial_guess                     = false;
   double       output_interval                               = 0.1;
   unsigned int update_preconditioner_every_newton_iterations = 1;
   double       linear_solver_relative_tolerance              = 1.e-6;
@@ -797,6 +809,7 @@ private:
     this->param.spectral_radius = 0.0; // = implicit Euler (generalized-alpha with rho = 0)
     this->param.reduce_time_step_on_solver_failure = reduce_time_step_on_solver_failure;
     this->param.max_time_step_reductions           = max_time_step_reductions;
+    this->param.extrapolate_initial_guess          = extrapolate_initial_guess;
 
     // QuasiStatic: the load factor (= time) runs from 0 to 1 in steps of load_increment
     this->param.load_increment              = load_increment;
@@ -805,15 +818,10 @@ private:
     // SPATIAL DISCRETIZATION
     this->param.grid.file_name    = this->grid_parameters.file_name;
     this->param.grid.element_type = element_type;
-    // p4est (Distributed) supports hypercube cells only. The fully distributed triangulation is
-    // built from a temporary serial one, on which create_grid() would collect the periodic faces.
-    this->param.grid.triangulation_type = element_type == ElementType::Simplex ?
-                                            TriangulationType::FullyDistributed :
-                                            TriangulationType::Distributed;
-    AssertThrow(element_type == ElementType::Hypercube or
-                  boundary_conditions == BoundaryConditionType::Symmetry,
-                dealii::ExcMessage(
-                  "ElementType = Simplex requires BoundaryConditions = Symmetry."));
+    // p4est (Distributed) supports hypercube cells only.
+    this->param.grid.triangulation_type           = element_type == ElementType::Simplex ?
+                                                      TriangulationType::FullyDistributed :
+                                                      TriangulationType::Distributed;
     this->param.grid.create_coarse_triangulations = false;
     this->param.mapping_degree                    = 1;
     this->param.use_matrix_based_implementation   = false;
@@ -824,8 +832,11 @@ private:
     // a Chebyshev multigrid smoother is appropriate and efficient.
     this->param.newton_solver_data = Newton::SolverData(100, 1.e-6, 1.e-6);
     this->param.solver             = linear_solver;
+    // The absolute tolerance has to be well below the one of the Newton solver. Otherwise, the
+    // linear solver stops without a sufficient reduction if the Newton residual is only slightly
+    // above its tolerance, and the line search of the Newton solver fails.
     this->param.solver_data =
-      SolverData(250, 1.e-6, linear_solver_relative_tolerance, linear_solver_max_krylov_size);
+      SolverData(500, 1.e-12, linear_solver_relative_tolerance, linear_solver_max_krylov_size);
     this->param.solver_info_data.interval_time = 0.1;
 
     // PERCONDITIONER
@@ -898,6 +909,22 @@ private:
     }
   }
 
+  // The box faces x_d = 0 and x_d = L have to be meshed with matching (translated) faces.
+  // collect_periodic_faces() throws if a face has no periodic partner.
+  void
+  add_periodic_faces(
+    dealii::Triangulation<dim> & tria,
+    std::vector<
+      dealii::GridTools::PeriodicFacePair<typename dealii::Triangulation<dim>::cell_iterator>> &
+      periodic_face_pairs) const
+  {
+    for(unsigned int d = 0; d < dim; ++d)
+      dealii::GridTools::collect_periodic_faces(
+        tria, BOUNDARY_BOX_LOW + d, BOUNDARY_BOX_HIGH + d, d, periodic_face_pairs);
+
+    tria.add_periodicity(periodic_face_pairs);
+  }
+
   void
   create_grid(Grid<dim> &                                       grid,
               std::shared_ptr<dealii::Mapping<dim>> &           mapping,
@@ -932,16 +959,8 @@ private:
 
       set_boundary_ids(tria);
 
-      // The box faces x_d = 0 and x_d = L have to be meshed with matching (translated) faces.
-      // collect_periodic_faces() throws if a face has no periodic partner.
       if(boundary_conditions == BoundaryConditionType::Periodic)
-      {
-        for(unsigned int d = 0; d < dim; ++d)
-          dealii::GridTools::collect_periodic_faces(
-            tria, BOUNDARY_BOX_LOW + d, BOUNDARY_BOX_HIGH + d, d, periodic_face_pairs);
-
-        tria.add_periodicity(periodic_face_pairs);
-      }
+        add_periodic_faces(tria, periodic_face_pairs);
 
       if(vector_local_refinements.size() > 0)
         refine_local(tria, vector_local_refinements);
@@ -956,6 +975,15 @@ private:
                                                             this->param.involves_h_multigrid(),
                                                             triangulation_creator,
                                                             {} /* no local refinements */);
+
+    // The fully distributed triangulation is built from a temporary serial one. The periodic faces
+    // collected on the latter only ensure that the ghost cells include the periodic neighbors.
+    if(boundary_conditions == BoundaryConditionType::Periodic and
+       this->param.grid.triangulation_type == TriangulationType::FullyDistributed)
+    {
+      grid.periodic_face_pairs.clear();
+      add_periodic_faces(*grid.triangulation, grid.periodic_face_pairs);
+    }
 
     // mappings
     GridUtilities::create_mapping_with_multigrid(mapping,
@@ -1137,11 +1165,11 @@ private:
       // multiplied by 1000.
       auto ogden =
         std::make_shared<OgdenAlveolarTissueData<dim>>(MaterialType::OgdenAlveolarTissue);
-      ogden->mu1    = 6.24;  // 0.00624 kPa
-      ogden->mu2    = 935.0; // 0.935   kPa
-      ogden->alpha1 = 16.714;
-      ogden->alpha2 = 4.456;
-      ogden->kappa  = 2.1e4; // moderate near-incompressibility (~10x shear modulus, nu ~ 0.45)
+      ogden->mu1             = 6.24;  // 0.00624 kPa
+      ogden->mu2             = 935.0; // 0.935   kPa
+      ogden->alpha1          = 16.714;
+      ogden->alpha2          = 4.456;
+      ogden->kappa           = ogden_bulk_modulus;
       ogden->type_two_dim    = Type2D::Undefined;
       ogden->surfactant_data = get_surfactant_data();
       ogden->eigen_solver    = eigen_solver;
