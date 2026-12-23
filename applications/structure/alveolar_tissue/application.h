@@ -706,7 +706,7 @@ private:
       // Otis 1994 / Denny & Schroter 2000 isotherm, Wiechert et al. 2009. For SurfaceTension =
       // None, these values only have to be valid, as there are no surfactant boundaries.
       data.gamma_ref = surfactant_scaling * 70.0;      // mN/m (water)
-      data.gamma_eq  = surfactant_scaling * 22.0;      // mN/m
+      data.gamma_eq  = surfactant_scaling * 22.2;      // mN/m (Otis)
       data.gamma_min = surfactant_scaling * 2.0;       // mN/m
       data.m_1       = data.gamma_ref - data.gamma_eq; // mN/m
       data.m_2       = surfactant_scaling * 81.3;      // mN/m

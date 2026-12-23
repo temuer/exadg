@@ -92,6 +92,16 @@ public:
   is_surfactant_boundary(dealii::types::boundary_id boundary_id) const = 0;
 };
 
+/*
+ * Surfactant model of Otis et al. (1994) in the form of Wiechert et al. (2009). The relative
+ * concentration is Gamma / Gamma*, where Gamma* is the maximum equilibrium concentration, which the
+ * film reaches only for c -> infinity. Below Gamma*, Langmuir kinetics with the equilibrium
+ * k_1 c / (k_1 c + k_2) (< 1 if k_2 > 0); between Gamma* and the maximum, an insoluble film; at
+ * the maximum, squeeze-out.
+ *
+ * During [0, equilibrium_time], the surface tension is ramped linearly to its value at the
+ * equilibrium of the kinetics; afterwards the kinetics start from that equilibrium.
+ */
 struct WiechertSurfactantData
 {
   std::unordered_set<dealii::types::boundary_id> boundary_ids{};
@@ -103,6 +113,9 @@ struct WiechertSurfactantData
   double c{std::numeric_limits<double>::quiet_NaN()};
   double relative_concentration_max{std::numeric_limits<double>::quiet_NaN()};
   double gamma_ref{std::numeric_limits<double>::quiet_NaN()};
+  // gamma* of Otis et al.: the surface tension at Gamma* (relative concentration 1), where the two
+  // isotherms meet. It is not the surface tension at the equilibrium of the kinetics, which is
+  // gamma_ref - m_1 k_1 c / (k_1 c + k_2) and higher if k_2 > 0.
   double gamma_eq{std::numeric_limits<double>::quiet_NaN()};
   double gamma_min{std::numeric_limits<double>::quiet_NaN()};
 

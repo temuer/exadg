@@ -40,6 +40,9 @@ using tensor = Model::tensor;
 
 double const time_step_size = 0.1;
 
+// Without desorption (k_2 = 0), the kinetics are in equilibrium at Gamma* (relative concentration
+// 1), so the history starts at the boundary between the regimes, which the regime checks use.
+// make_desorbing_data() has the equilibrium below Gamma*.
 WiechertSurfactantData
 make_data()
 {
@@ -49,12 +52,21 @@ make_data()
   data.m_1                        = 48.0;
   data.m_2                        = 20.0;
   data.k_1                        = 2.0;
-  data.k_2                        = 1.0;
+  data.k_2                        = 0.0;
   data.c                          = 0.5;
   data.relative_concentration_max = 2.0;
   data.gamma_ref                  = 70.0;
   data.gamma_eq                   = 22.0;
   data.gamma_min                  = 2.0;
+  return data;
+}
+
+// k_1 c = k_2 = 1: equilibrium relative concentration 1 / 2, surface tension 70 - 48 / 2 = 46
+WiechertSurfactantData
+make_desorbing_data()
+{
+  WiechertSurfactantData data = make_data();
+  data.k_2                    = 1.0;
   return data;
 }
 
@@ -180,10 +192,53 @@ check_regimes()
     Model model = make_initialized_model(data);
     model.update(dealii::make_vectorized_array<double>(4.0), 1.1, time_step_size, 0);
 
-    double const concentration_new = (0.25 * 4.0 * 10.0 + 4.0 * 1.0) / (4.0 * 12.0);
-    double const expected_gamma    = data.gamma_ref - data.m_1 * concentration_new;
+    double const k1_c = data.k_1 * data.c;
+    double const concentration_new =
+      (0.25 * 4.0 / time_step_size + 4.0 * k1_c) / (4.0 * (1.0 / time_step_size + k1_c + data.k_2));
+    double const expected_gamma = data.gamma_ref - data.m_1 * concentration_new;
     check_identity_surface_tensor(
       model, 4.0, expected_gamma, 1.2, "regime 1 Langmuir update is wrong");
+  }
+}
+
+// With desorption, the history starts at the equilibrium of the kinetics below Gamma*, and the
+// surface tension is ramped to its value there.
+void
+check_equilibrium_start()
+{
+  WiechertSurfactantData data = make_desorbing_data();
+
+  {
+    Model model = make_initialized_model(data);
+    check_identity_surface_tensor(model, 1.0, 23.0, 0.5, "ramp to the equilibrium is wrong");
+    check_identity_surface_tensor(
+      model, 1.0, 46.0, data.equilibrium_time, "equilibrium surface tension is wrong");
+
+    // at constant area, the equilibrium is kept
+    for(unsigned int step = 1; step <= 5; ++step)
+      model.update(dealii::make_vectorized_array<double>(1.0),
+                   data.equilibrium_time + step * time_step_size,
+                   time_step_size,
+                   0);
+    check_identity_surface_tensor(model, 1.0, 46.0, 1.6, "equilibrium is not kept");
+  }
+
+  {
+    // expansion: (0.5 * 1 / 0.1 + 4 * 1) / (4 * (1 / 0.1 + 1 + 1)) = 9 / 48
+    Model model = make_initialized_model(data);
+    check_identity_surface_tensor(
+      model, 4.0, 70.0 - 48.0 * 9.0 / 48.0, 1.1, "Langmuir update with desorption is wrong");
+  }
+
+  {
+    // a small compression stays below Gamma* and relaxes back to the equilibrium
+    Model model = make_initialized_model(data);
+    for(unsigned int step = 1; step <= 200; ++step)
+      model.update(dealii::make_vectorized_array<double>(0.9),
+                   data.equilibrium_time + step * time_step_size,
+                   time_step_size,
+                   0);
+    check_identity_surface_tensor(model, 0.9, 46.0, 21.1, "relaxation to the equilibrium is wrong");
   }
 }
 
@@ -364,6 +419,7 @@ main()
     check_boundary_ids();
     check_equilibration();
     check_regimes();
+    check_equilibrium_start();
     check_surface_area_derivatives();
     check_surface_geometry();
     check_full_tangent(0.8, 1.1);

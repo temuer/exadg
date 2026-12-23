@@ -1095,16 +1095,22 @@ private:
     {
       // Otis 1994 / Denny & Schroter 2000 isotherm, Wiechert et al. 2009. For SurfaceTension =
       // None, these values only have to be valid, as the surfactant boundaries are removed below.
+      // gamma_eq is gamma* of Otis, the surface tension at the maximum equilibrium concentration
+      // Gamma* (relative concentration 1), which the film reaches only as c -> infinity.
       data.gamma_ref = 70.0;                           // dyn/cm (water)
-      data.gamma_eq  = 22.0;                           // dyn/cm (Denny & Schroter)
-      data.gamma_min = 2.0;                            // dyn/cm (Denny & Schroter)
-      data.m_1       = data.gamma_ref - data.gamma_eq; // 48 dyn/cm
+      data.gamma_eq  = 22.2;                           // dyn/cm (Otis; Denny & Schroter)
+      data.gamma_min = 2.0;                            // dyn/cm (Denny & Schroter; Otis: 10)
+      data.m_1       = data.gamma_ref - data.gamma_eq; // 47.8 dyn/cm
       data.m_2       = 81.3;                           // dyn/cm (Otis 1994, graphically)
       data.relative_concentration_max =
-        1.0 + (data.gamma_eq - data.gamma_min) / data.m_2; // ~1.246 (second isotherm)
-      data.k_1 = 1.6e5;                                    // mm^3 / mg / s (Denny and Schroter)
-      data.k_2 = 0.016;                                    // 1 / s         (Denny and Schroter)
-      data.c   = 7.3e-6;                                   // mg / mm^3     (Denny and Schroter)
+        1.0 + (data.gamma_eq - data.gamma_min) / data.m_2; // ~1.248 (second isotherm)
+      // Denny & Schroter: k_1 = 160 cm^3/(mg s) at c = 0.0073 mg/ml. Their k_1 is 96 times
+      // Otis's fit (1e5 cm^3/(g min)), so k_1 c / k_2 = 73 is Otis's c = 0.73 mg/ml case: relative
+      // equilibrium concentration k_1 c / (k_1 c + k_2) = 0.9865, time constant 1 / (k_1 c + k_2)
+      // = 0.845 s.
+      data.k_1 = 1.6e5;  // mm^3 / mg / s (Denny and Schroter)
+      data.k_2 = 0.016;  // 1 / s         (Denny and Schroter)
+      data.c   = 7.3e-6; // mg / mm^3     (Denny and Schroter)
     }
 
     if(surface_tension == SurfaceTensionType::None)

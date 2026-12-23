@@ -133,6 +133,36 @@ approximately_equal(double const a, double const b)
   double const scale = std::max(std::abs(a), std::abs(b));
   return std::abs(a - b) <= 1.0e-12 + 1.0e-10 * scale;
 }
+
+// Equilibrium of the Langmuir kinetics at constant surface area (Otis et al. 1994, Eq. 2),
+// relative to the maximum equilibrium concentration Gamma*: k_1 c / (k_1 c + k_2). It is below 1
+// whenever surfactant desorbs (k_2 > 0), as Gamma* is only reached for c -> infinity. Without any
+// exchange with the bulk (k_1 c = k_2 = 0), every concentration is an equilibrium and Gamma* is
+// used.
+double
+equilibrium_relative_concentration(WiechertSurfactantData const & data)
+{
+  double const adsorption = data.k_1 * data.c;
+  double const rate       = adsorption + data.k_2;
+  return rate > 0.0 ? adsorption / rate : 1.0;
+}
+
+// Surface tension at equilibrium_relative_concentration(): the first isotherm below Gamma*, and
+// gamma_eq (gamma*) at Gamma* itself, where the two isotherms meet.
+double
+equilibrium_surface_tension(WiechertSurfactantData const & data)
+{
+  double const concentration = equilibrium_relative_concentration(data);
+  return concentration < 1.0 ? data.gamma_ref - data.m_1 * concentration : data.gamma_eq;
+}
+
+// Surface tension during the equilibration [0, equilibrium_time]: a linear ramp to the equilibrium
+// surface tension, at which the kinetics start.
+double
+ramped_surface_tension(WiechertSurfactantData const & data, double const time)
+{
+  return equilibrium_surface_tension(data) * time / data.equilibrium_time;
+}
 } // namespace
 
 template<int dim, typename Number>
@@ -197,7 +227,7 @@ WiechertSurfactantModel<dim, Number>::surface_tension_1PK(tensor const &     dis
   auto const [gamma, regime] =
     before_equilibrium_time(time, time_step_size, data.equilibrium_time) ?
       std::pair<scalar, std::array<unsigned int, scalar::size()>>{
-        dealii::make_vectorized_array<Number>(data.gamma_eq * time / data.equilibrium_time), {}} :
+        dealii::make_vectorized_array<Number>(ramped_surface_tension(data, time)), {}} :
       surface_tension_and_current_regime(surface_area_new, time_step_size, face);
 
   // Regime is not needed further here.
@@ -257,7 +287,7 @@ WiechertSurfactantModel<dim, Number>::surface_tension_1PK_displacement_derivativ
   auto const [gamma, regime] =
     ramp ?
       std::pair<scalar, std::array<unsigned int, scalar::size()>>{
-        dealii::make_vectorized_array<Number>(data.gamma_eq * time / data.equilibrium_time), {}} :
+        dealii::make_vectorized_array<Number>(ramped_surface_tension(data, time)), {}} :
       surface_tension_and_current_regime(surface_area_new, time_step_size, face);
 
   scalar const Du_gamma = ramp ? 0.0 :
@@ -345,7 +375,7 @@ WiechertSurfactantModel<dim, Number>::surface_tension_1PK_displacement_derivativ
   auto const [gamma, regime] =
     ramp ?
       std::pair<scalar, std::array<unsigned int, scalar::size()>>{
-        dealii::make_vectorized_array<Number>(data.gamma_eq * time / data.equilibrium_time), {}} :
+        dealii::make_vectorized_array<Number>(ramped_surface_tension(data, time)), {}} :
       surface_tension_and_current_regime(surface_area_new, time_step_size, face);
 
   scalar const Du_gamma = ramp ? 0.0 :
@@ -513,8 +543,9 @@ WiechertSurfactantModel<dim, Number>::update(scalar const &     surface_area_new
   // them to the equilibrium state.
   if(at_or_before_equilibrium_time(time, time_step_size, data.equilibrium_time))
   {
-    // Equilibrium state for the relative concentration
-    history_variables_old[boundary_face_id].relative_concentration = 1.0;
+    // Equilibrium of the kinetics at constant surface area (below Gamma* if surfactant desorbs)
+    history_variables_old[boundary_face_id].relative_concentration =
+      static_cast<Number>(equilibrium_relative_concentration(data));
 
     // Store actual surface area
     history_variables_old[boundary_face_id].surface_area = surface_area_new;

@@ -371,7 +371,7 @@ private:
     material->surfactant_data.boundary_ids     = std::unordered_set<dealii::types::boundary_id>{1};
     material->surfactant_data.equilibrium_time = equilibrium_time;
     material->surfactant_data.gamma_ref        = 70.0 * dyn_per_cm_to_app; // dyn/cm (water)
-    material->surfactant_data.gamma_eq  = 22.0 * dyn_per_cm_to_app; // dyn/cm (Denny & Schroter)
+    material->surfactant_data.gamma_eq  = 22.2 * dyn_per_cm_to_app; // dyn/cm (Denny & Schroter)
     material->surfactant_data.gamma_min = 2.0 * dyn_per_cm_to_app;  // dyn/cm (Denny & Schroter)
 
     // Treat the surfactant as a dead load in the Jacobian (omit its consistent
@@ -381,13 +381,13 @@ private:
     material->surfactant_data.consistent_tangent = false;
 
     material->surfactant_data.m_1 =
-      material->surfactant_data.gamma_ref - material->surfactant_data.gamma_eq; // 48 dyn/cm
+      material->surfactant_data.gamma_ref - material->surfactant_data.gamma_eq; // 47.8 dyn/cm
 
     material->surfactant_data.m_2 = 81.3 * dyn_per_cm_to_app; // dyn/cm (Otis 1994, graphically)
 
     material->surfactant_data.relative_concentration_max =
       1.0 + (material->surfactant_data.gamma_eq - material->surfactant_data.gamma_min) /
-              material->surfactant_data.m_2; // ~1.246 (second isotherm)
+              material->surfactant_data.m_2; // ~1.248 (second isotherm)
 
     material->surfactant_data.k_1 = 1.6e5;  // mm^3 / mg / s (Denny and Schroter)
     material->surfactant_data.k_2 = 0.016;  // 1 / s         (Denny and Schroter)
