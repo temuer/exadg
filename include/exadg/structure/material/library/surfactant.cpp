@@ -163,6 +163,121 @@ ramped_surface_tension(WiechertSurfactantData const & data, double const time)
 {
   return equilibrium_surface_tension(data) * time / data.equilibrium_time;
 }
+
+// phi(r) = int_0^r exp(-lambda (r - u)) du and psi(r) = int_0^r exp(-lambda (r - u)) u du of
+// advance_relative_concentration(), by their series for small lambda r (also lambda = 0)
+std::array<double, 2>
+langmuir_weights(double const lambda, double const r)
+{
+  double const x = lambda * r;
+  if(x < 1.0e-4)
+    return {{r * (1.0 - x / 2.0 + x * x / 6.0), r * r * (0.5 - x / 6.0 + x * x / 24.0)}};
+
+  double const phi = -std::expm1(-x) / lambda;
+  return {{phi, (r - phi) / lambda}};
+}
+
+struct ConcentrationUpdate
+{
+  double value;      // relative concentration at the end of the time step
+  double derivative; // its derivative with respect to the new surface area
+};
+
+/*
+ * One time step of the kinetics of one face: from the relative concentration Gamma_old at the
+ * surface area S_old to the surface area S_new, with the area assumed linear in time over the time
+ * step, S(t) = S_old + sigma t, sigma = (S_new - S_old) / dt. For such an area the step is exact.
+ * With the amount M = Gamma S, a = k_1 c and lambda = k_1 c + k_2:
+ *
+ *  - Langmuir kinetics (Gamma < 1): dM/dt = a S - lambda M, so that after the time r from M_0, S_0
+ *      M(r) = exp(-lambda r) M_0 + a (S_0 phi(r) + sigma psi(r)), see langmuir_weights();
+ *  - insoluble film (Gamma >= 1): M is constant, and Gamma is at most Gamma_max (squeeze-out).
+ *
+ * The step switches between the two at the time t* in the time step where Gamma crosses 1:
+ *  A: Gamma_old < 1 and Langmuir kinetics for the whole time step;
+ *  B: Gamma_old < 1 and Gamma reaches 1 at t* (only under compression), insoluble afterwards;
+ *  C: Gamma_old >= 1 and insoluble for the whole time step;
+ *  D: Gamma_old >= 1 and Gamma drops to 1 at t* (only under expansion), Langmuir afterwards.
+ *
+ * Choosing the kinetics once per time step from Gamma_old instead (backward Euler, as before)
+ * misses the switch within the time step: at the time step sizes of the alveolar campaign, the
+ * periodic hysteresis loops were off by up to 50 percent, without monotone convergence.
+ */
+ConcentrationUpdate
+advance_relative_concentration(WiechertSurfactantData const & data,
+                               double const                   concentration_old,
+                               double const                   area_old,
+                               double const                   area_new,
+                               double const                   time_step_size)
+{
+  double const a      = data.k_1 * data.c;
+  double const lambda = a + data.k_2;
+  double const h      = time_step_size;
+  double const sigma  = (area_new - area_old) / h;
+  double const M_old  = concentration_old * area_old;
+
+  // amount M and psi after the time r of Langmuir kinetics from the amount M_0 at the area S_0
+  auto const langmuir = [&](double const M_0, double const S_0, double const r)
+  {
+    std::array<double, 2> const weights = langmuir_weights(lambda, r);
+    return std::array<double, 2>{
+      {std::exp(-lambda * r) * M_0 + a * (S_0 * weights[0] + sigma * weights[1]), weights[1]}};
+  };
+
+  // insoluble film at the end of the time step with the amount M and dM / dS_new
+  auto const insoluble = [&](double const M, double const dM_dS_new)
+  {
+    double const value = M / area_new;
+    if(value >= data.relative_concentration_max)
+      return ConcentrationUpdate{data.relative_concentration_max, 0.0}; // squeeze-out
+    return ConcentrationUpdate{value, (dM_dS_new - value) / area_new};
+  };
+
+  if(concentration_old < 1.0)
+  {
+    std::array<double, 2> const end = langmuir(M_old, area_old, h);
+    if(end[0] < area_new) // A
+    {
+      double const value = end[0] / area_new;
+      return {value, (a * end[1] / h - value) / area_new};
+    }
+
+    // B: root t* of g(t) = M(t) - S(t) in [0, h], with g(0) < 0 <= g(h). g'' has the sign of
+    // curvature, so that Newton's method started at h (g convex) or at 0 (g concave) converges
+    // monotonically.
+    double const curvature =
+      lambda > 0.0 ? M_old - a * area_old / lambda + a * sigma / (lambda * lambda) : 0.0;
+    double t = curvature >= 0.0 ? h : 0.0;
+    for(unsigned int iteration = 0;; ++iteration)
+    {
+      double const S = area_old + sigma * t;
+      double const M = langmuir(M_old, area_old, t)[0];
+      double const g = M - S;
+      if(std::abs(g) <= 32.0 * std::numeric_limits<double>::epsilon() * S)
+        break;
+      Assert(iteration < 20, dealii::ExcMessage("surfactant crossing time does not converge"));
+      if(iteration >= 20)
+        break;
+      t = std::clamp(t - g / (a * S - lambda * M - sigma), 0.0, h);
+    }
+
+    double const area_crossing = area_old + sigma * t;
+    double const psi_crossing  = langmuir(M_old, area_old, t)[1];
+    // dt* / dsigma from g(t*, sigma) = 0, where dg/dt = -(k_2 S + sigma) > 0
+    double const dt_dsigma = (a * psi_crossing - t) / (data.k_2 * area_crossing + sigma);
+    return insoluble(area_crossing, (t + sigma * dt_dsigma) / h);
+  }
+
+  if(sigma <= 0.0 or M_old >= area_new) // C
+    return insoluble(M_old, 0.0);
+
+  // D: S(t*) = M_old, Langmuir kinetics from the amount M_old at the area M_old for h - t*
+  double const                t_crossing = (M_old - area_old) / sigma;
+  std::array<double, 2> const end        = langmuir(M_old, M_old, h - t_crossing);
+  double const                value      = end[0] / area_new;
+  double const dM_dS_new = ((a * area_new - lambda * end[0]) * t_crossing / sigma + a * end[1]) / h;
+  return {value, (dM_dS_new - value) / area_new};
+}
 } // namespace
 
 template<int dim, typename Number>
@@ -424,33 +539,14 @@ WiechertSurfactantModel<dim, Number>::surface_tension_and_current_regime(
 
   for(std::size_t v{0}; v < scalar::size(); v++)
   {
-    // Determination of current non-dimensionalized interfacial surfactant concentration
-    // relative_concentration_new
-
-    if(relative_concentration_old[v] < 1.0)
-    // Regime 1: Langmuir kinetics (adsorption/desorption)
-    {
-      Number const inv_delta_t = 1.0 / time_step_size;
-      Number const k1_C        = data.k_1 * data.c;
-      Number const k2          = data.k_2;
-
-      relative_concentration_new[v] =
-        ((relative_concentration_old[v] * surface_area_old[v] * inv_delta_t) +
-         (surface_area_new[v] * k1_C)) /
-        (surface_area_new[v] * (inv_delta_t + k1_C + k2));
-    }
-    else if(relative_concentration_old[v] < data.relative_concentration_max)
-    // Regime 2: Insoluble monolayer
-    {
-      relative_concentration_new[v] =
-        relative_concentration_old[v] * surface_area_old[v] / surface_area_new[v];
-    }
-    else
-    // Regime 3: Squeeze out / Film collapse
-    {
-      relative_concentration_new[v] =
-        relative_concentration_old[v] * surface_area_old[v] / surface_area_new[v];
-    }
+    // relative concentration at the end of the time step, see advance_relative_concentration()
+    relative_concentration_new[v] =
+      static_cast<Number>(advance_relative_concentration(data,
+                                                         relative_concentration_old[v],
+                                                         surface_area_old[v],
+                                                         surface_area_new[v],
+                                                         time_step_size)
+                            .value);
 
     AssertIsFinite(relative_concentration_new[v]);
 
@@ -496,8 +592,9 @@ WiechertSurfactantModel<dim, Number>::surface_tension_displacement_derivative(
   scalar Du_gamma = dealii::make_vectorized_array<Number>(0.0);
 
   // d gamma / dS = d gamma / d Gamma_new * d Gamma_new / dS: the isotherm slope follows the regime
-  // of Gamma_new, d Gamma_new / dS the kinetics that update() selects by Gamma_old. Regime 3 means
-  // that the clamp to relative_concentration_max is active, where Gamma_new does not depend on S.
+  // of Gamma_new, d Gamma_new / dS the time step of advance_relative_concentration(). Regime 3
+  // means that the clamp to relative_concentration_max is active, where Gamma_new does not depend
+  // on S.
   for(std::size_t v{0}; v < scalar::size(); v++)
   {
     if(regime[v] == 3)
@@ -513,15 +610,15 @@ WiechertSurfactantModel<dim, Number>::surface_tension_displacement_derivative(
     Number const surface_area_old = history_variables_old[face_id].surface_area[v];
     assert_finite_positive(surface_area_old, "surface area history is not initialized");
 
-    // -d Gamma_new / dS: insoluble monolayer, divided by the Langmuir factor if Gamma_old < 1
-    Number minus_dGamma_dS =
-      relative_concentration_old * surface_area_old / (surface_area_new[v] * surface_area_new[v]);
-    if(relative_concentration_old < 1.0)
-      minus_dGamma_dS /= time_step_size * (1.0 / time_step_size + data.k_1 * data.c + data.k_2);
+    Number const dGamma_dS = static_cast<Number>(
+      advance_relative_concentration(
+        data, relative_concentration_old, surface_area_old, surface_area_new[v], time_step_size)
+        .derivative);
 
+    // gamma decreases with Gamma in regimes 1 and 2
     Number const slope = static_cast<Number>(regime[v] == 1 ? data.m_1 : data.m_2);
 
-    Du_gamma[v] = slope * minus_dGamma_dS * surface_area_new_increment[v];
+    Du_gamma[v] = -slope * dGamma_dS * surface_area_new_increment[v];
   }
 
   return Du_gamma;
@@ -564,25 +661,14 @@ WiechertSurfactantModel<dim, Number>::update(scalar const &     surface_area_new
 
   for(std::size_t v{0}; v < scalar::size(); v++)
   {
-    Number relative_concentration_new;
-    if(relative_concentration_old[v] < 1.0)
-    // Regime 1
-    {
-      Number const inv_delta_t = static_cast<Number>(1.0 / time_step_size);
-      Number const k1_C        = static_cast<Number>(data.k_1 * data.c);
-      Number const k2          = static_cast<Number>(data.k_2);
-
-      relative_concentration_new =
-        ((relative_concentration_old[v] * surface_area_old[v] * inv_delta_t) +
-         (surface_area_new[v] * k1_C)) /
-        (surface_area_new[v] * (inv_delta_t + k1_C + k2));
-    }
-    else
-    // Regime 2 & 3
-    {
-      relative_concentration_new =
-        relative_concentration_old[v] * surface_area_old[v] / surface_area_new[v];
-    }
+    // the same time step as in surface_tension_and_current_regime()
+    Number const relative_concentration_new =
+      static_cast<Number>(advance_relative_concentration(data,
+                                                         relative_concentration_old[v],
+                                                         surface_area_old[v],
+                                                         surface_area_new[v],
+                                                         time_step_size)
+                            .value);
 
     // Update relative concentration (enforce range)
     AssertIsFinite(relative_concentration_new);

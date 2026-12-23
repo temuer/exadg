@@ -28,6 +28,7 @@
 #include <iostream>
 #include <sstream>
 #include <stdexcept>
+#include <vector>
 
 using namespace ExaDG::Structure;
 
@@ -139,6 +140,18 @@ check_identity_surface_tensor(Model &      model,
   check_close(P[1][0][0], 0.0, 1.0e-12, message);
 }
 
+// surface tension of the time step to the area surface_area (zero displacement gradient)
+double
+gamma_at(Model const & model, double const surface_area, double const time)
+{
+  return model.surface_tension_1PK(zero_gradient(),
+                                   first_material_normal(),
+                                   dealii::make_vectorized_array<double>(surface_area),
+                                   time,
+                                   time_step_size,
+                                   0)[1][1][0];
+}
+
 void
 check_boundary_ids()
 {
@@ -187,18 +200,6 @@ check_regimes()
     Model model = make_initialized_model(data);
     check_identity_surface_tensor(model, 0.4, 2.0, 1.1, "regime 3 stress is wrong");
   }
-
-  {
-    Model model = make_initialized_model(data);
-    model.update(dealii::make_vectorized_array<double>(4.0), 1.1, time_step_size, 0);
-
-    double const k1_c = data.k_1 * data.c;
-    double const concentration_new =
-      (0.25 * 4.0 / time_step_size + 4.0 * k1_c) / (4.0 * (1.0 / time_step_size + k1_c + data.k_2));
-    double const expected_gamma = data.gamma_ref - data.m_1 * concentration_new;
-    check_identity_surface_tensor(
-      model, 4.0, expected_gamma, 1.2, "regime 1 Langmuir update is wrong");
-  }
 }
 
 // With desorption, the history starts at the equilibrium of the kinetics below Gamma*, and the
@@ -224,10 +225,16 @@ check_equilibrium_start()
   }
 
   {
-    // expansion: (0.5 * 1 / 0.1 + 4 * 1) / (4 * (1 / 0.1 + 1 + 1)) = 9 / 48
-    Model model = make_initialized_model(data);
-    check_identity_surface_tensor(
-      model, 4.0, 70.0 - 48.0 * 9.0 / 48.0, 1.1, "Langmuir update with desorption is wrong");
+    // after an expansion, at constant area, the concentration relaxes exactly exponentially:
+    // Gamma_new - 1 / 2 = (Gamma_old - 1 / 2) exp(-(k_1 c + k_2) dt)
+    Model        model         = make_initialized_model(data);
+    double const concentration = (70.0 - gamma_at(model, 2.0, 1.1)) / 48.0;
+    model.update(dealii::make_vectorized_array<double>(2.0), 1.1, time_step_size, 0);
+    double const concentration_relaxed = (70.0 - gamma_at(model, 2.0, 1.2)) / 48.0;
+    check_close(concentration_relaxed - 0.5,
+                (concentration - 0.5) * std::exp(-2.0 * time_step_size),
+                1.0e-14,
+                "Langmuir relaxation at constant area is not exact");
   }
 
   {
@@ -242,6 +249,62 @@ check_equilibrium_start()
   }
 }
 
+// The time step is exact for an area linear in time: one time step gives the same concentration
+// as 64 time steps along the same area. history: areas of the converged time steps before.
+void
+check_step_exactness(WiechertSurfactantData const & data,
+                     std::vector<double> const &    history,
+                     double const                   area_new,
+                     char const *                   message)
+{
+  Model  one      = make_initialized_model(data);
+  Model  many     = make_initialized_model(data);
+  double time     = data.equilibrium_time;
+  double area_old = 1.0;
+  for(double const area : history)
+  {
+    time += time_step_size;
+    one.update(dealii::make_vectorized_array<double>(area), time, time_step_size, 0);
+    many.update(dealii::make_vectorized_array<double>(area), time, time_step_size, 0);
+    area_old = area;
+  }
+
+  unsigned int const n = 64;
+  for(unsigned int k = 1; k <= n; ++k)
+    many.update(dealii::make_vectorized_array<double>(area_old + (area_new - area_old) * k / n),
+                time + time_step_size * k / n,
+                time_step_size / n,
+                0);
+  time += time_step_size;
+  one.update(dealii::make_vectorized_array<double>(area_new), time, time_step_size, 0);
+
+  // the same concentration gives the same surface tension one more time step later
+  check_close(gamma_at(one, area_new, time + time_step_size),
+              gamma_at(many, area_new, time + time_step_size),
+              1.0e-11,
+              message);
+}
+
+void
+check_step_exactness()
+{
+  WiechertSurfactantData const desorbing = make_desorbing_data();
+  // from the equilibrium Gamma = 1 / 2: Langmuir kinetics for the whole time step (A)
+  check_step_exactness(desorbing, {}, 2.0, "expansion in the Langmuir regime is not exact");
+  check_step_exactness(desorbing, {}, 0.8, "compression in the Langmuir regime is not exact");
+  // compression through Gamma* within the time step (B), then insoluble (C) and squeeze-out
+  check_step_exactness(desorbing, {}, 0.4, "compression through Gamma* is not exact");
+  check_step_exactness(desorbing, {0.4}, 0.3, "insoluble compression is not exact");
+  check_step_exactness(desorbing, {0.4}, 0.2, "squeeze-out is not exact");
+  // expansion of the insoluble film through Gamma* within the time step (D)
+  check_step_exactness(desorbing, {0.4}, 1.0, "expansion through Gamma* is not exact");
+
+  // without desorption, from Gamma* (A to D)
+  WiechertSurfactantData const data = make_data();
+  check_step_exactness(data, {}, 1.2, "expansion from Gamma* is not exact");
+  check_step_exactness(data, {4.0}, 0.8, "compression to Gamma* is not exact");
+}
+
 void
 check_surface_area_derivatives()
 {
@@ -250,11 +313,12 @@ check_surface_area_derivatives()
 
   model.update(dealii::make_vectorized_array<double>(4.0), 1.1, time_step_size, 0);
 
-  double const surface_area      = 4.0;
-  double const delta_area        = 1.0e-3;
-  double const expected_du_gamma = data.m_1 * 0.25 * 4.0 /
-                                   (time_step_size * surface_area * surface_area *
-                                    (1.0 / time_step_size + data.k_1 * data.c + data.k_2));
+  double const surface_area = 4.0;
+  double const delta_area   = 1.0e-3;
+  double const epsilon      = 1.0e-6;
+  double const expected_du_gamma =
+    (gamma_at(model, surface_area + epsilon, 1.2) - gamma_at(model, surface_area - epsilon, 1.2)) /
+    (2.0 * epsilon);
 
   tensor const zero_increment{};
   tensor const tangent = model.surface_tension_1PK_displacement_derivative(
@@ -269,7 +333,7 @@ check_surface_area_derivatives()
 
   check_close(tangent[1][1][0],
               expected_du_gamma * delta_area,
-              1.0e-11,
+              1.0e-10,
               "regime 1 surface-area derivative is wrong");
 
   Model        regime_2_model   = make_initialized_model(data);
@@ -337,13 +401,14 @@ check_surface_geometry()
                   "surface tensor depends on normal orientation");
 }
 
-// history_area > 0: one more converged step with this area at time 1.1 before the check, which
-// gives the history Gamma_old = 1 / history_area (< 1 for history_area > 1)
+// history_area > 0: one more converged time step to this area at time 1.1 before the check
 void
-check_full_tangent(double const surface_area, double const time, double const history_area = 0.0)
+check_full_tangent(WiechertSurfactantData const & data,
+                   double const                   surface_area,
+                   double const                   time,
+                   double const                   history_area = 0.0)
 {
-  WiechertSurfactantData data  = make_data();
-  Model                  model = make_initialized_model(data);
+  Model model = make_initialized_model(data);
   if(history_area > 0.0)
     model.update(dealii::make_vectorized_array<double>(history_area), 1.1, time_step_size, 0);
 
@@ -422,12 +487,20 @@ main()
     check_equilibrium_start();
     check_surface_area_derivatives();
     check_surface_geometry();
-    check_full_tangent(0.8, 1.1);
-    check_full_tangent(0.4, 1.1);
-    // steps crossing Gamma = 1: from the insoluble monolayer (Gamma_old = 1) by expansion to
-    // Gamma_new < 1, and from Langmuir kinetics (Gamma_old = 0.25) by compression to Gamma_new > 1
-    check_full_tangent(1.2, 1.1);
-    check_full_tangent(0.8, 1.2, 4.0);
+    check_step_exactness();
+    check_full_tangent(make_data(), 0.8, 1.1);
+    check_full_tangent(make_data(), 0.4, 1.1);
+    // time steps crossing Gamma* = 1: from the insoluble film (Gamma_old = 1) by expansion to
+    // Gamma_new < 1, and from Langmuir kinetics (Gamma_old < 1) by compression to Gamma_new > 1
+    check_full_tangent(make_data(), 1.2, 1.1);
+    check_full_tangent(make_data(), 0.8, 1.2, 4.0);
+    // with desorption: Langmuir kinetics for the whole time step, compression through Gamma*,
+    // insoluble compression, and expansion of the insoluble film through Gamma*
+    check_full_tangent(make_desorbing_data(), 2.0, 1.1);
+    check_full_tangent(make_desorbing_data(), 0.8, 1.1);
+    check_full_tangent(make_desorbing_data(), 0.4, 1.1);
+    check_full_tangent(make_desorbing_data(), 0.3, 1.2, 0.4);
+    check_full_tangent(make_desorbing_data(), 1.0, 1.2, 0.4);
     check_vectorized_lanes();
 
     std::cout << "Surfactant checks: PASS" << std::endl;

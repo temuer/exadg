@@ -100,7 +100,10 @@ public:
  * the maximum, squeeze-out.
  *
  * During [0, equilibrium_time], the surface tension is ramped linearly to its value at the
- * equilibrium of the kinetics; afterwards the kinetics start from that equilibrium.
+ * equilibrium of the kinetics; afterwards the kinetics start from that equilibrium. Each time step
+ * is integrated exactly for a surface area that is linear in time over the time step, including
+ * the switch between the regimes within the time step (advance_relative_concentration() in
+ * surfactant.cpp). The time steps should therefore not straddle kinks of the load path.
  */
 struct WiechertSurfactantData
 {
