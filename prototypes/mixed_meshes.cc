@@ -57,7 +57,7 @@
 using namespace dealii;
 
 template<int dim_, int n_components = dim_, typename Number = double>
-class Operator : public Subscriptor
+class Operator : public EnableObserverPointer
 {
 public:
   using value_type = Number;
