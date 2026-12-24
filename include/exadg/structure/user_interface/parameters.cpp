@@ -60,6 +60,7 @@ Parameters::Parameters()
     gen_alpha_type(GenAlphaType::GenAlpha),
     spectral_radius(1.0),
     extrapolate_initial_guess(false),
+    use_tangent_predictor(false),
     reduce_time_step_on_solver_failure(false),
     max_time_step_reductions(10),
     solver_info_data(SolverInfoData()),

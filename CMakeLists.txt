@@ -81,6 +81,7 @@ SET(TARGET_SRC
      include/exadg/solvers_and_preconditioners/multigrid/multigrid_preconditioner_base.cpp
      include/exadg/solvers_and_preconditioners/multigrid/multigrid_parameters.cpp
      include/exadg/solvers_and_preconditioners/multigrid/transfer.cpp
+     include/exadg/solvers_and_preconditioners/solvers/sparse_cholesky.cpp
      include/exadg/postprocessor/time_control.cpp
      include/exadg/postprocessor/time_control_statistics.cpp
      include/exadg/postprocessor/error_calculation.cpp
@@ -232,6 +233,18 @@ IF(${EXADG_WITH_FFTW})
     MESSAGE(STATUS "Found FFTW lib at ${FFTW3}")
     MESSAGE(STATUS "Found FFTW mpi lib at ${FFTW3_MPI}")
     TARGET_LINK_FFTW(exadg)
+ENDIF()
+
+# CHOLMOD (SuiteSparse), for the direct preconditioner of the structure module
+OPTION(EXADG_WITH_CHOLMOD "Use CHOLMOD" OFF)
+IF(${EXADG_WITH_CHOLMOD})
+    FIND_PATH(CHOLMOD_INCLUDE cholmod.h HINTS ${CHOLMOD_DIR}/include PATH_SUFFIXES suitesparse REQUIRED)
+    FIND_LIBRARY(CHOLMOD_LIBRARY cholmod HINTS ${CHOLMOD_DIR}/lib REQUIRED)
+    MESSAGE(STATUS "Found CHOLMOD lib at ${CHOLMOD_LIBRARY}")
+    # only this file includes cholmod.h
+    SET_SOURCE_FILES_PROPERTIES(include/exadg/solvers_and_preconditioners/solvers/sparse_cholesky.cpp
+      PROPERTIES COMPILE_DEFINITIONS EXADG_WITH_CHOLMOD INCLUDE_DIRECTORIES ${CHOLMOD_INCLUDE})
+    TARGET_LINK_LIBRARIES(exadg ${CHOLMOD_LIBRARY})
 ENDIF()
 
 # LIKWID

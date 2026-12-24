@@ -60,9 +60,6 @@ namespace Structure
 {
 namespace
 {
-// edge length of the box [0, L]^3 (mm) that the mesh is cut out of
-constexpr double BOX_LENGTH = 1.0;
-
 // boundary ids: surfaces of the alveolar voids and the six faces of the box [0, L]^3
 constexpr dealii::types::boundary_id BOUNDARY_ALVEOLUS  = 1;
 constexpr dealii::types::boundary_id BOUNDARY_BOX_LOW   = 2; // x, y, z = 0 -> 2, 3, 4
@@ -334,8 +331,12 @@ class MacroscopicNormalDisplacementDBC : public dealii::Function<dim>
 {
 public:
   MacroscopicNormalDisplacementDBC(MacroscopicDeformation<dim> const & deformation,
-                                   unsigned int const                  direction)
-    : dealii::Function<dim>(dim, 0.0), deformation(deformation), direction(direction)
+                                   unsigned int const                  direction,
+                                   double const                        box_length)
+    : dealii::Function<dim>(dim, 0.0),
+      deformation(deformation),
+      direction(direction),
+      box_length(box_length)
   {
   }
 
@@ -347,12 +348,13 @@ public:
     if(c != direction)
       return 0.0;
 
-    return (deformation.value(this->get_time())[direction][direction] - 1.0) * BOX_LENGTH;
+    return (deformation.value(this->get_time())[direction][direction] - 1.0) * box_length;
   }
 
 private:
   MacroscopicDeformation<dim> const deformation;
   unsigned int const                direction;
+  double const                      box_length;
 };
 
 /*
@@ -523,12 +525,10 @@ public:
   Application(std::string input_file, MPI_Comm const & comm)
     : ApplicationBase<dim, Number>(input_file, comm)
   {
-    // defaults: no macroscopic deformation, pin the vertex closest to the box centre
+    // default: no macroscopic deformation
     F_final_entries.assign(dim * dim, 0.0);
     for(unsigned int d = 0; d < dim; ++d)
       F_final_entries[d * dim + d] = 1.0;
-
-    pinned_point_coordinates.assign(dim, 0.5 * BOX_LENGTH);
   }
 
   void
@@ -538,6 +538,10 @@ public:
 
     prm.enter_subsection("Application");
     {
+      prm.add_parameter("BoxLength",
+                        box_length,
+                        "Edge length L (mm) of the box [0, L]^3 that the mesh is cut out of.",
+                        dealii::Patterns::Double(0.0));
       prm.add_parameter(
         "BoundaryConditions",
         boundary_conditions,
@@ -565,7 +569,8 @@ public:
       prm.add_parameter("PinnedPoint",
                         pinned_point_coordinates,
                         "Periodic: the mesh vertex closest to this point is fixed to remove the "
-                        "rigid body translations. It must not lie on the box faces.");
+                        "rigid body translations. It must not lie on the box faces. Empty: the "
+                        "box centre.");
       prm.add_parameter("SolidCube",
                         solid_cube,
                         "Replace the alveolar mesh by a solid cube [0, L]^dim (verification).");
@@ -629,6 +634,11 @@ public:
         extrapolate_initial_guess,
         "Unsteady: extrapolate the displacements of the last two time steps for the "
         "initial guess of the Newton solver.");
+      prm.add_parameter("TangentPredictor",
+                        use_tangent_predictor,
+                        "Unsteady: initial guess of the Newton solver from the problem linearized "
+                        "at the last time step (instead of ExtrapolateInitialGuess). For nearly "
+                        "incompressible walls.");
       prm.add_parameter("LinearSolver",
                         linear_solver,
                         "Linear solver of the Newton iterations: CG (symmetric positive definite "
@@ -644,6 +654,12 @@ public:
       prm.add_parameter("LinearSolverMaxKrylovSize",
                         linear_solver_max_krylov_size,
                         "FGMRES: restart length (maximum size of the Krylov space).");
+      prm.add_parameter(
+        "Preconditioner",
+        preconditioner,
+        "AMG, or Direct: sparse Cholesky factorization. Direct runs on one MPI rank "
+        "only and suits small meshes and nearly incompressible walls.",
+        dealii::Patterns::Selection("AMG|Direct"));
       prm.add_parameter("AMGCycles",
                         amg_cycles,
                         "Number of ML AMG cycles per preconditioner application.");
@@ -690,7 +706,10 @@ private:
   std::vector<std::vector<double>> path_gradient_entries;
   MacroscopicDeformationPath       deformation_path = MacroscopicDeformationPath::Linear;
 
-  // Periodic: point close to the pinned vertex
+  // edge length of the box [0, L]^3 (mm) that the mesh is cut out of
+  double box_length = 1.0;
+
+  // Periodic: point close to the pinned vertex (empty: the box centre)
   std::vector<double> pinned_point_coordinates;
 
   bool         solid_cube              = false;
@@ -714,20 +733,22 @@ private:
   bool         reduce_time_step_on_solver_failure            = false;
   unsigned int max_time_step_reductions                      = 10;
   bool         extrapolate_initial_guess                     = false;
+  bool         use_tangent_predictor                         = false;
   double       output_interval                               = 0.1;
   unsigned int update_preconditioner_every_newton_iterations = 1;
   double       linear_solver_relative_tolerance              = 1.e-6;
   unsigned int linear_solver_max_krylov_size                 = 30;
   unsigned int amg_cycles                                    = 2;
+  std::string  preconditioner                                = "AMG";
   Solver       linear_solver                                 = Solver::CG;
 
-  double       cyclic_period    = 4.0;   // cyclic breathing period (s)
-  double       cyclic_baseline  = 300.0; // ramp target and cyclic mean pressure
-  double       cyclic_amplitude = 300.0; // cyclic pressure amplitude
-  unsigned int n_cycles         = 3;     // number of breathing cycles
-  double       equilibrium_time = 1.0;   // load ramp duration (matches surfactant_data)
-  unsigned int steps_per_cycle  = 400;   // time steps per breathing cycle (dt = period/steps)
-  double       load_increment   = 0.1;   // QuasiStatic: load factor increment per load step
+  double       cyclic_period       = 4.0;   // cyclic breathing period (s)
+  double       cyclic_baseline     = 300.0; // ramp target and cyclic mean pressure
+  double       cyclic_amplitude    = 300.0; // cyclic pressure amplitude
+  unsigned int n_cycles            = 3;     // number of breathing cycles
+  double       equilibrium_time    = 1.0;   // load ramp duration (matches surfactant_data)
+  unsigned int steps_per_cycle     = 400;   // time steps per breathing cycle (dt = period/steps)
+  double       load_increment      = 0.1;   // QuasiStatic: load factor increment per load step
   bool postprocess_every_load_step = false; // QuasiStatic: postprocess after every load step
 
   static dealii::Tensor<2, dim>
@@ -810,6 +831,7 @@ private:
     this->param.reduce_time_step_on_solver_failure = reduce_time_step_on_solver_failure;
     this->param.max_time_step_reductions           = max_time_step_reductions;
     this->param.extrapolate_initial_guess          = extrapolate_initial_guess;
+    this->param.use_tangent_predictor              = use_tangent_predictor;
 
     // QuasiStatic: the load factor (= time) runs from 0 to 1 in steps of load_increment
     this->param.load_increment              = load_increment;
@@ -836,17 +858,21 @@ private:
     // linear solver stops without a sufficient reduction if the Newton residual is only slightly
     // above its tolerance, and the line search of the Newton solver fails.
     this->param.solver_data =
-      SolverData(500, 1.e-12, linear_solver_relative_tolerance, linear_solver_max_krylov_size);
+      SolverData(preconditioner == "Direct" ? 100 : 500, // a direct solver needs few iterations
+                 1.e-12,
+                 linear_solver_relative_tolerance,
+                 linear_solver_max_krylov_size);
     this->param.solver_info_data.interval_time = 0.1;
 
     // PERCONDITIONER
-    this->param.update_preconditioner                         = true;
-    this->param.update_preconditioner_every_time_steps        = 1;
+    this->param.update_preconditioner                  = true;
+    this->param.update_preconditioner_every_time_steps = 1;
     this->param.update_preconditioner_every_newton_iterations =
       update_preconditioner_every_newton_iterations;
 
     // Pinned vertices (periodic boundary conditions) are not implemented for multigrid.
-    this->param.preconditioner = Preconditioner::AMG;
+    this->param.preconditioner =
+      preconditioner == "Direct" ? Preconditioner::Direct : Preconditioner::AMG;
     // this->param.preconditioner = Preconditioner::Multigrid;
 
     // this->param.multigrid_data.type                         = MultigridType::pMG;
@@ -886,7 +912,7 @@ private:
     // planes are both periodicity planes and mirror symmetry planes of the lattice. With periodic
     // or symmetry boundary conditions, alveoli clipped by the box are completed by their periodic
     // or mirror images, so all void surfaces are surfaces of complete alveoli.
-    double const tol = 1.e-8;
+    double const tol = 1.e-8 * box_length;
 
     for(auto const & cell : tria.active_cell_iterators())
     {
@@ -900,7 +926,7 @@ private:
         {
           if(std::abs(face->center()[d] - 0.0) < tol)
             id = BOUNDARY_BOX_LOW + d;
-          else if(std::abs(face->center()[d] - BOX_LENGTH) < tol)
+          else if(std::abs(face->center()[d] - box_length) < tol)
             id = BOUNDARY_BOX_HIGH + d;
         }
 
@@ -943,12 +969,12 @@ private:
           dealii::GridGenerator::subdivided_hyper_cube_with_simplices(tria,
                                                                       solid_cube_subdivisions,
                                                                       0.0,
-                                                                      BOX_LENGTH);
+                                                                      box_length);
         else
           dealii::GridGenerator::subdivided_hyper_cube(tria,
                                                        solid_cube_subdivisions,
                                                        0.0,
-                                                       BOX_LENGTH);
+                                                       box_length);
         for(auto const & cell : tria.active_cell_iterators())
           cell->set_material_id(MATERIAL_ID_TISSUE);
       }
@@ -1028,11 +1054,12 @@ private:
         std::make_shared<MacroscopicDisplacementGradient<dim>>(deformation);
 
       // Periodicity removes the rigid body rotations of w, but not the translations.
-      AssertThrow(pinned_point_coordinates.size() == dim,
+      AssertThrow(pinned_point_coordinates.empty() or pinned_point_coordinates.size() == dim,
                   dealii::ExcMessage("PinnedPoint needs dim coordinates."));
       dealii::Point<dim> pinned_point;
       for(unsigned int d = 0; d < dim; ++d)
-        pinned_point[d] = pinned_point_coordinates[d];
+        pinned_point[d] =
+          pinned_point_coordinates.empty() ? 0.5 * box_length : pinned_point_coordinates[d];
       this->boundary_descriptor->pinned_vertices.push_back(pinned_point);
     }
     else if(boundary_conditions == BoundaryConditionType::Symmetry)
@@ -1053,7 +1080,9 @@ private:
 
         // plane x_d = L: normal displacement (F_dd - 1) L, free to slide tangentially
         add_dirichlet(BOUNDARY_BOX_HIGH + d,
-                      std::make_shared<MacroscopicNormalDisplacementDBC<dim>>(deformation, d),
+                      std::make_shared<MacroscopicNormalDisplacementDBC<dim>>(deformation,
+                                                                              d,
+                                                                              box_length),
                       mask);
       }
     }
@@ -1229,7 +1258,7 @@ private:
       write_file,
       this->output_parameters.directory + this->output_parameters.filename +
         "_macroscopic_quantities.txt",
-      std::pow(BOX_LENGTH, dim),
+      std::pow(box_length, dim),
       [this](double const time) { return get_pressure(time); },
       [deformation](double const time) { return deformation.value(time); });
   }

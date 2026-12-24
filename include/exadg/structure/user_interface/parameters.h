@@ -173,6 +173,15 @@ public:
   // last two time steps (true) or use the displacement of the last time step (false).
   bool extrapolate_initial_guess;
 
+  // Initial guess of the Newton solver in an unsteady nonlinear problem: the displacement of the
+  // last time step plus the solution of the problem linearized there (tangent predictor), which
+  // costs one linear solve. The preconditioner is updated for that solve and kept for the Newton
+  // iterations.
+  // Replaces extrapolate_initial_guess. For nearly incompressible materials: a guess that does not
+  // follow a change of the loading rate violates the incompressibility, and the tangent there is
+  // indefinite.
+  bool use_tangent_predictor;
+
   // If the linear or nonlinear solver fails to converge, repeat the time step with half the time
   // step size instead of aborting the simulation. This is done at most max_time_step_reductions
   // times, i.e., the smallest possible time step size is time_step_size /

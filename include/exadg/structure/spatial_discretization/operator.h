@@ -389,6 +389,30 @@ private:
   void
   set_macroscopic_displacement_gradient(double const time) const;
 
+  /*
+   * Residual of the Newton solver for the macroscopic displacement gradient that is currently set.
+   */
+  void
+  evaluate_nonlinear_residual_at_current_gradient(VectorType &       dst,
+                                                  VectorType const & src,
+                                                  VectorType const & const_vector,
+                                                  double const       factor,
+                                                  double const       time,
+                                                  double const       time_step_size) const;
+
+  /*
+   * Tangent predictor: solves the problem of the new time linearized at the last converged solution
+   * sol_n and adds the result to sol, which contains sol_n with the new boundary values. Updates
+   * the preconditioner. Returns the number of linear iterations.
+   */
+  unsigned int
+  add_tangent_predictor(VectorType &       sol,
+                        VectorType const & sol_n,
+                        VectorType const & const_vector,
+                        double const       factor,
+                        double const       time,
+                        double const       time_step_size) const;
+
   std::string
   get_dof_name() const;
 

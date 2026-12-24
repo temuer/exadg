@@ -118,7 +118,8 @@ enum class Preconditioner
   PointJacobi,
   AdditiveSchwarz,
   Multigrid,
-  AMG
+  AMG,
+  Direct // sparse Cholesky factorization, serial only
 };
 
 /**************************************************************************************/

@@ -30,6 +30,7 @@
 #include <exadg/operators/quadrature.h>
 #include <exadg/solvers_and_preconditioners/preconditioners/jacobi_preconditioner.h>
 #include <exadg/solvers_and_preconditioners/preconditioners/preconditioner_amg.h>
+#include <exadg/solvers_and_preconditioners/preconditioners/preconditioner_direct.h>
 #include <exadg/solvers_and_preconditioners/solvers/iterative_solvers_dealii_wrapper.h>
 #include <exadg/structure/preconditioners/multigrid_preconditioner.h>
 #include <exadg/structure/spatial_discretization/operator.h>
@@ -583,6 +584,19 @@ Operator<dim, Number>::setup_preconditioner()
                                              *mapping);
     }
   }
+  else if(param.preconditioner == Preconditioner::Direct)
+  {
+    if(param.large_deformation)
+    {
+      typedef PreconditionerDirect<NonLinearOperator<dim, Number>, Number> Direct;
+      preconditioner = std::make_shared<Direct>(elasticity_operator_nonlinear, false);
+    }
+    else
+    {
+      typedef PreconditionerDirect<LinearOperator<dim, Number>, Number> Direct;
+      preconditioner = std::make_shared<Direct>(elasticity_operator_linear, false);
+    }
+  }
   else
   {
     AssertThrow(false, dealii::ExcMessage("Specified preconditioner is not implemented!"));
@@ -922,10 +936,24 @@ Operator<dim, Number>::evaluate_nonlinear_residual(VectorType &       dst,
                                                    double const       time,
                                                    double const       time_step_size) const
 {
+  set_macroscopic_displacement_gradient(time);
+  evaluate_nonlinear_residual_at_current_gradient(
+    dst, src, const_vector, factor, time, time_step_size);
+}
+
+template<int dim, typename Number>
+void
+Operator<dim, Number>::evaluate_nonlinear_residual_at_current_gradient(
+  VectorType &       dst,
+  VectorType const & src,
+  VectorType const & const_vector,
+  double const       factor,
+  double const       time,
+  double const       time_step_size) const
+{
   // elasticity operator: make sure that constrained degrees of freedom have been set correctly
   // before evaluating the elasticity operator.
   update_elasticity_operator(factor, time, time_step_size);
-  set_macroscopic_displacement_gradient(time);
 
   // update linearization vector for interpolation and update mapping
   // if we integrate in the spatial configuration
@@ -957,6 +985,57 @@ Operator<dim, Number>::evaluate_nonlinear_residual(VectorType &       dst,
   // in general, e.g. due to const_vector. Hence, we set the constrained
   // degrees of freedom explicitly to zero.
   elasticity_operator_nonlinear.set_constrained_dofs_to_zero(dst);
+}
+
+template<int dim, typename Number>
+unsigned int
+Operator<dim, Number>::add_tangent_predictor(VectorType &       sol,
+                                             VectorType const & sol_n,
+                                             VectorType const & const_vector,
+                                             double const       factor,
+                                             double const       time,
+                                             double const       time_step_size) const
+{
+  dealii::Tensor<2, dim> const gradient_np = get_macroscopic_displacement_gradient(time);
+  dealii::Tensor<2, dim> const gradient_n  = macroscopic_displacement_gradient_converged;
+
+  // Residual at sol_n with the loads of the new time, linearized with respect to the prescribed
+  // displacements (macroscopic gradient and Dirichlet values): the derivative in the direction of
+  // their change is a difference quotient with a small step.
+  double const epsilon = 1.e-6;
+
+  VectorType residual, residual_epsilon, displacement;
+  residual.reinit(sol);
+  residual_epsilon.reinit(sol);
+  displacement.reinit(sol);
+
+  elasticity_operator_nonlinear.set_macroscopic_displacement_gradient(
+    gradient_n + epsilon * (gradient_np - gradient_n));
+  displacement.equ(1.0 - epsilon, sol_n);
+  displacement.add(epsilon, sol);
+  evaluate_nonlinear_residual_at_current_gradient(
+    residual_epsilon, displacement, const_vector, factor, time, time_step_size);
+
+  elasticity_operator_nonlinear.set_macroscopic_displacement_gradient(gradient_n);
+  evaluate_nonlinear_residual_at_current_gradient(
+    residual, sol_n, const_vector, factor, time, time_step_size);
+
+  // right-hand side: - (residual + (residual_epsilon - residual) / epsilon)
+  residual *= 1.0 / epsilon - 1.0;
+  residual.add(-1.0 / epsilon, residual_epsilon);
+
+  // solve with the tangent at the last converged solution
+  set_solution_linearization(sol_n);
+  linear_solver->update_preconditioner(true);
+  displacement              = 0.0;
+  unsigned int const n_iter = linear_solver->solve(displacement, residual);
+
+  sol += displacement;
+  affine_constraints_periodicity_and_hanging_nodes.distribute(sol);
+
+  elasticity_operator_nonlinear.set_macroscopic_displacement_gradient(gradient_np);
+
+  return n_iter;
 }
 
 template<int dim, typename Number>
@@ -1068,6 +1147,16 @@ Operator<dim, Number>::solve_nonlinear(VectorType &       sol,
     elasticity_operator_nonlinear.update_materials(*last_converged_solution);
   }
 
+  // the tangent predictor needs the last converged solution, which is the initial sol
+  bool const use_tangent_predictor =
+    param.problem_type == ProblemType::Unsteady and param.use_tangent_predictor;
+  VectorType sol_n;
+  if(use_tangent_predictor)
+  {
+    affine_constraints_periodicity_and_hanging_nodes.distribute(sol);
+    sol_n = sol;
+  }
+
   // macroscopic displacement gradient of the new time
   set_macroscopic_displacement_gradient(time);
 
@@ -1076,15 +1165,20 @@ Operator<dim, Number>::solve_nonlinear(VectorType &       sol,
   elasticity_operator_nonlinear.set_inhomogeneous_boundary_values(sol);
   affine_constraints_periodicity_and_hanging_nodes.distribute(sol);
 
+  unsigned int n_iter_predictor = 0;
+  if(use_tangent_predictor)
+    n_iter_predictor =
+      add_tangent_predictor(sol, sol_n, const_vector, scaling_factor_mass, time, time_step_size);
 
   // call Newton solver
   Newton::UpdateData update;
-  update.do_update                = update_preconditioner;
+  update.do_update                = update_preconditioner and not use_tangent_predictor;
   update.update_every_newton_iter = param.update_preconditioner_every_newton_iterations;
   update.update_once_converged    = param.update_preconditioner_once_newton_converged;
 
   // solve nonlinear problem
-  auto const iter = newton_solver->solve(sol, update);
+  auto iter = newton_solver->solve(sol, update);
+  std::get<1>(iter) += n_iter_predictor;
 
   // The Newton solver throws if it does not converge, so sol is a converged solution here.
   macroscopic_displacement_gradient_converged =

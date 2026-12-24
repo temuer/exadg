@@ -260,7 +260,8 @@ TimeIntGenAlpha<dim, Number>::solve_timestep(bool const update_preconditioner,
 
     // Use the difference quotient instead of the velocity, which is inaccurate for problems without
     // inertia in the first time steps and after sudden changes of the loading rate.
-    if(param.extrapolate_initial_guess and displacement_rate.size() > 0)
+    if(param.extrapolate_initial_guess and not param.use_tangent_predictor and
+       displacement_rate.size() > 0)
       displacement_np.add(this->get_time_step_size(), displacement_rate);
   }
   else
