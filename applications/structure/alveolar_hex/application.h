@@ -598,7 +598,7 @@ public:
         "SurfaceTension",
         surface_tension,
         "Surface tension on the alveolar surfaces: None, Constant "
-        "(SurfaceTensionValue), or Wiechert (adsorption-limited surfactant). "
+        "(SurfaceTensionValue), or Wiechert (adsorption-limited surfactant, Surfactant...). "
         "Requires ProblemType = Unsteady; not available for CompressibleNeoHookean.");
       prm.add_parameter("SurfaceTensionValue",
                         surface_tension_value,
@@ -608,6 +608,35 @@ public:
                         surface_tension_consistent_tangent,
                         "Include the consistent tangent of the surface tension (otherwise the "
                         "surface tension is a dead load in the Jacobian).");
+      prm.add_parameter("SurfactantAdsorptionRate",
+                        surfactant_adsorption_rate,
+                        "SurfaceTension = Wiechert: adsorption rate k_1 c in 1/s (rate constant "
+                        "times bulk concentration, only the product matters).",
+                        dealii::Patterns::Double(0.0));
+      prm.add_parameter("SurfactantDesorptionRate",
+                        surfactant_desorption_rate,
+                        "SurfaceTension = Wiechert: desorption rate k_2 in 1/s.",
+                        dealii::Patterns::Double(0.0));
+      prm.add_parameter("SurfactantTensionClean",
+                        surfactant_tension_clean,
+                        "SurfaceTension = Wiechert: surface tension without surfactant in mN/m.",
+                        dealii::Patterns::Double(0.0));
+      prm.add_parameter("SurfactantTensionSaturated",
+                        surfactant_tension_saturated,
+                        "SurfaceTension = Wiechert: surface tension gamma* in mN/m at the maximum "
+                        "equilibrium concentration Gamma*. The kinetics start from their "
+                        "equilibrium, which is higher if SurfactantDesorptionRate > 0.",
+                        dealii::Patterns::Double(0.0));
+      prm.add_parameter("SurfactantTensionMinimum",
+                        surfactant_tension_minimum,
+                        "SurfaceTension = Wiechert: lowest surface tension in mN/m, where the "
+                        "compressed film is squeezed out.",
+                        dealii::Patterns::Double(0.0));
+      prm.add_parameter("SurfactantFilmSlope",
+                        surfactant_film_slope,
+                        "SurfaceTension = Wiechert: slope m_2 in mN/m of the surface tension over "
+                        "Gamma / Gamma* in the insoluble film (above Gamma*).",
+                        dealii::Patterns::Double(0.0));
       prm.add_parameter("ProblemType",
                         problem_type,
                         "QuasiStatic (load factor in [0, 1], output at start and end) or Unsteady "
@@ -725,6 +754,18 @@ private:
   SurfaceTensionType surface_tension                    = SurfaceTensionType::None;
   double             surface_tension_value              = 70.0; // mN/m (water)
   bool               surface_tension_consistent_tangent = false;
+
+  // Surfactant (SurfaceTension = Wiechert): isotherm of Otis et al. (1994) and kinetics of Denny &
+  // Schroter (2000). The latter state k_1 = 160 cm^3/(mg s) at c = 0.0073 mg/ml. Their k_1 is 96
+  // times the fit of Otis (1e5 cm^3/(g min)), so that the product corresponds to c = 0.7 mg/ml with
+  // the k_1 of Otis: relative equilibrium concentration k_1 c / (k_1 c + k_2) = 0.9865, time
+  // constant 1 / (k_1 c + k_2) = 0.845 s.
+  double surfactant_adsorption_rate   = 1.168; // k_1 c, 1/s (Denny & Schroter)
+  double surfactant_desorption_rate   = 0.016; // k_2, 1/s (Denny & Schroter)
+  double surfactant_tension_clean     = 70.0;  // mN/m (water)
+  double surfactant_tension_saturated = 22.2;  // mN/m (Otis; Denny & Schroter)
+  double surfactant_tension_minimum   = 2.0;   // mN/m (Denny & Schroter; Otis: 10)
+  double surfactant_film_slope        = 81.3;  // mN/m (Otis, graphically)
 
   ProblemType  problem_type                                  = ProblemType::QuasiStatic;
   bool         inertia                                       = true;
@@ -1122,24 +1163,28 @@ private:
     }
     else
     {
-      // Otis 1994 / Denny & Schroter 2000 isotherm, Wiechert et al. 2009. For SurfaceTension =
-      // None, these values only have to be valid, as the surfactant boundaries are removed below.
+      // For SurfaceTension = None, these values only have to be valid, as the surfactant boundaries
+      // are removed below.
+      AssertThrow(surfactant_tension_minimum < surfactant_tension_saturated and
+                    surfactant_tension_saturated <= surfactant_tension_clean and
+                    surfactant_film_slope > 0.0,
+                  dealii::ExcMessage(
+                    "The surfactant needs SurfactantTensionMinimum < SurfactantTensionSaturated <= "
+                    "SurfactantTensionClean and SurfactantFilmSlope > 0."));
+
       // gamma_eq is gamma* of Otis, the surface tension at the maximum equilibrium concentration
       // Gamma* (relative concentration 1), which the film reaches only as c -> infinity.
-      data.gamma_ref = 70.0;                           // dyn/cm (water)
-      data.gamma_eq  = 22.2;                           // dyn/cm (Otis; Denny & Schroter)
-      data.gamma_min = 2.0;                            // dyn/cm (Denny & Schroter; Otis: 10)
-      data.m_1       = data.gamma_ref - data.gamma_eq; // 47.8 dyn/cm
-      data.m_2       = 81.3;                           // dyn/cm (Otis 1994, graphically)
-      data.relative_concentration_max =
-        1.0 + (data.gamma_eq - data.gamma_min) / data.m_2; // ~1.248 (second isotherm)
-      // Denny & Schroter: k_1 = 160 cm^3/(mg s) at c = 0.0073 mg/ml. Their k_1 is 96 times
-      // Otis's fit (1e5 cm^3/(g min)), so k_1 c / k_2 = 73 is Otis's c = 0.73 mg/ml case: relative
-      // equilibrium concentration k_1 c / (k_1 c + k_2) = 0.9865, time constant 1 / (k_1 c + k_2)
-      // = 0.845 s.
-      data.k_1 = 1.6e5;  // mm^3 / mg / s (Denny and Schroter)
-      data.k_2 = 0.016;  // 1 / s         (Denny and Schroter)
-      data.c   = 7.3e-6; // mg / mm^3     (Denny and Schroter)
+      data.gamma_ref = surfactant_tension_clean;
+      data.gamma_eq  = surfactant_tension_saturated;
+      data.gamma_min = surfactant_tension_minimum;
+      // slopes of the two isotherms, which meet at gamma_eq; the second one ends at gamma_min
+      data.m_1                        = data.gamma_ref - data.gamma_eq;
+      data.m_2                        = surfactant_film_slope;
+      data.relative_concentration_max = 1.0 + (data.gamma_eq - data.gamma_min) / data.m_2;
+      // only the product k_1 c enters
+      data.k_1 = surfactant_adsorption_rate;
+      data.k_2 = surfactant_desorption_rate;
+      data.c   = 1.0;
     }
 
     if(surface_tension == SurfaceTensionType::None)
