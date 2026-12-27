@@ -1137,14 +1137,22 @@ Operator<dim, Number>::solve_nonlinear(VectorType &       sol,
   residual_operator.update(const_vector, scaling_factor_mass, time, time_step_size);
   linearized_operator.update(scaling_factor_mass, time, time_step_size);
 
-  // Utilize last converged solution to update temporal variables in materials. Note that the
-  // update_elasticity_operator() call above sets the new time, but not the macroscopic displacement
-  // gradient, which has to correspond to the last converged solution here.
+  // Utilize last converged solution to update temporal variables in materials. The time, the time
+  // step size, and the macroscopic displacement gradient have to correspond to this solution, i.e.,
+  // to the previous time step, whose size differs from the new one after a reduction. Before the
+  // first time step, there is only the initial solution and the size has no meaning.
   if(last_converged_solution != nullptr)
   {
+    elasticity_operator_nonlinear.set_time(time - time_step_size);
+    elasticity_operator_nonlinear.set_time_step_size(
+      time_step_size_converged > 0.0 ? time_step_size_converged : time_step_size);
     elasticity_operator_nonlinear.set_macroscopic_displacement_gradient(
       macroscopic_displacement_gradient_converged);
+
     elasticity_operator_nonlinear.update_materials(*last_converged_solution);
+
+    elasticity_operator_nonlinear.set_time(time);
+    elasticity_operator_nonlinear.set_time_step_size(time_step_size);
   }
 
   // the tangent predictor needs the last converged solution, which is the initial sol
@@ -1183,6 +1191,7 @@ Operator<dim, Number>::solve_nonlinear(VectorType &       sol,
   // The Newton solver throws if it does not converge, so sol is a converged solution here.
   macroscopic_displacement_gradient_converged =
     elasticity_operator_nonlinear.get_macroscopic_displacement_gradient();
+  time_step_size_converged = time_step_size;
 
   // TODO
   // This call should not be necessary: The constraints have already been set

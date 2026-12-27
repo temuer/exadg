@@ -553,6 +553,9 @@ private:
   // evaluated with this macroscopic displacement gradient rather than with the one of the new time.
   mutable dealii::Tensor<2, dim> macroscopic_displacement_gradient_converged;
 
+  // Time step size of the last converged nonlinear solution, for the same purpose. 0: none yet.
+  mutable double time_step_size_converged = 0.0;
+
   // The mass operator is only relevant for unsteady problems:
   // it is used to compute the initial acceleration and to evaluate
   // the mass operator term applied to a constant vector (independent
