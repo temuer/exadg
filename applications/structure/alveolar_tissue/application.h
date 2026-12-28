@@ -326,6 +326,12 @@ public:
                         load_increment,
                         "SurfaceTension = None: load factor increment per load step, in (0, 1]. "
                         "It is halved if a load step can not be solved.");
+      prm.add_parameter("BulkModulus",
+                        bulk_modulus,
+                        "Bulk modulus of the alveolar walls in Pa. With their shear modulus of "
+                        "2135 Pa, 2.1e4, 1.0605e5, and 1.0668e6 correspond to a Poisson's ratio of "
+                        "0.45, 0.49, and 0.499.",
+                        dealii::Patterns::Double(0.0));
       prm.add_parameter("SurfaceTension",
                         surface_tension,
                         "Surface tension on the alveolar surfaces: None, Constant "
@@ -356,6 +362,11 @@ public:
                         "With surface tension: time steps per cycle. This also defines the time "
                         "step size during the ramp. A time step is halved if it can not be "
                         "solved.");
+      prm.add_parameter("TangentPredictor",
+                        use_tangent_predictor,
+                        "With surface tension: initial guess of the Newton solver from the problem "
+                        "linearized at the last time step instead of a uniform stretch of the last "
+                        "solution. For nearly incompressible walls.");
       prm.add_parameter("OutputInterval",
                         output_interval,
                         "Interval of the vtu output: load factor (SurfaceTension = None) or time "
@@ -388,6 +399,9 @@ private:
 
   double load_increment  = 0.025;
   double output_interval = 0.25;
+
+  double bulk_modulus          = 2.1e4; // Pa
+  bool   use_tangent_predictor = false;
 
   SurfaceTensionType surface_tension       = SurfaceTensionType::None;
   double             surface_tension_value = 22.0;
@@ -472,6 +486,7 @@ private:
     this->param.spectral_radius = 0.0; // = implicit Euler
     this->param.reduce_time_step_on_solver_failure   = true;
     this->param.max_time_step_reductions             = 10;
+    this->param.use_tangent_predictor                = use_tangent_predictor;
     this->param.solver_info_data.interval_time_steps = 1;
 
     // SPATIAL DISCRETIZATION
@@ -728,7 +743,7 @@ private:
     ogden->mu2             = 935.0;
     ogden->alpha1          = 16.714;
     ogden->alpha2          = 4.456;
-    ogden->kappa           = 2.1e4; // ~10x shear modulus, nu ~ 0.45
+    ogden->kappa           = bulk_modulus;
     ogden->type_two_dim    = Type2D::Undefined;
     ogden->surfactant_data = get_surfactant_data();
 
